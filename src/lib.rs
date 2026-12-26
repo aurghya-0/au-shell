@@ -5,8 +5,10 @@ pub mod diag;
 pub mod exit;
 pub mod syntax;
 
+mod builtins;
 mod eval;
 mod interactive;
+mod state;
 mod sys;
 
 use std::ffi::OsString;

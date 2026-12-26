@@ -157,6 +157,17 @@ impl Diagnostic {
         self.span
     }
 
+    /// Shifts the diagnostic span by `offset` bytes.
+    pub fn with_offset(mut self, offset: usize) -> Self {
+        if let Some(span) = self.span {
+            self.span = Some(Span::new(
+                span.start.saturating_add(offset),
+                span.end.saturating_add(offset),
+            ));
+        }
+        self
+    }
+
     /// Renders the diagnostic, including a source excerpt when both source and span exist.
     ///
     /// The returned string has no trailing newline and is safe for source bytes that are not UTF-8.

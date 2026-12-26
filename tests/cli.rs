@@ -128,24 +128,41 @@ fn stdin_mode_reads_noninteractive_commands() {
 fn syntax_errors_use_source_diagnostics_and_prevent_execution() {
     let sandbox = Sandbox::new("syntax");
 
-    let output = sandbox.run(["-c", "echo a | b"]);
+    let command = "/bin/echo before; echo 'unterminated";
+    let output = sandbox.run(["-c", command]);
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
     let message = stderr(&output);
-    assert!(message.contains("<command>:1:8: error: unsupported shell syntax: |"));
-    assert!(message.contains("1 | echo a | b"));
+    let column = command.find('\'').unwrap() + 1;
+    assert!(message.contains(&format!(
+        "<command>:1:{column}: error: unterminated single quote"
+    )));
+    assert!(message.contains("1 | /bin/echo before; echo 'unterminated"));
 
     let path = sandbox.work_dir().join("bad.aush");
     fs::write(&path, b"/bin/echo before\necho 'unterminated\n").unwrap();
     let output = sandbox.run([path.as_os_str()]);
     assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout.as_slice(), b"before\n");
     let message = stderr(&output);
     assert!(message.contains(&format!(
         "{}:2:6: error: unterminated single quote",
         path.display()
     )));
     assert!(message.contains("2 | echo 'unterminated"));
+}
+
+#[test]
+fn script_units_execute_before_a_later_syntax_error() {
+    let sandbox = Sandbox::new("script-units");
+    let path = sandbox.work_dir().join("units.aush");
+    fs::write(&path, b"/bin/echo one\n/bin/echo two\n/bin/echo three )\n").unwrap();
+
+    let output = sandbox.run([path.as_os_str()]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.stdout.as_slice(), b"one\ntwo\n");
+    let message = stderr(&output);
+    assert!(message.contains(&format!("{}:3:17: error: unexpected `)`", path.display())));
 }
 
 #[test]

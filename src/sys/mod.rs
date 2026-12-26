@@ -6,6 +6,7 @@
 #![allow(unsafe_code)]
 #![allow(dead_code)] // Some tested primitives are consumed by later phases.
 
+pub(crate) mod fd;
 pub(crate) mod process;
 pub(crate) mod signal;
 pub(crate) mod temp;

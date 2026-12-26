@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 pub(crate) use rustix::process::{Pid, WaitOptions, WaitStatus};
 
 use crate::exit;
+use crate::sys::fd::{CLOSE_FD, FdAction};
 use crate::sys::{create_pipe, current_errno, io_error_message, os_error_message};
 
 const DEFAULT_PATH: &[u8] = b"/usr/local/bin:/usr/bin:/bin";
@@ -30,6 +31,10 @@ pub(crate) enum CommandError {
         program: OsString,
         reason: &'static str,
     },
+    Redirection {
+        fd: i32,
+        error: io::Error,
+    },
     System {
         action: &'static str,
         error: io::Error,
@@ -42,7 +47,7 @@ impl CommandError {
         match self {
             Self::NotFound { .. } => exit::NOT_FOUND,
             Self::NotExecutable { .. } | Self::InvalidArgument { .. } => exit::CANNOT_EXECUTE,
-            Self::System { .. } => exit::GENERAL,
+            Self::Redirection { .. } | Self::System { .. } => exit::GENERAL,
         }
     }
 
@@ -65,6 +70,9 @@ impl CommandError {
             }
             Self::InvalidArgument { program, reason } => {
                 format!("{}: cannot execute: {reason}", program.to_string_lossy())
+            }
+            Self::Redirection { fd, error } => {
+                format!("{fd}: {}", io_error_message(error))
             }
             Self::System { action, error } => {
                 format!("{action}: {}", io_error_message(error))
@@ -202,6 +210,17 @@ pub(crate) fn spawn(
     env: Option<&[OsString]>,
     process_group: ProcessGroup,
 ) -> Result<Child, CommandError> {
+    spawn_with_redirections(program, argv, env, process_group, &[])
+}
+
+/// Like [`spawn`], applying ordered descriptor actions in the child before exec.
+pub(crate) fn spawn_with_redirections(
+    program: &OsStr,
+    argv: &[OsString],
+    env: Option<&[OsString]>,
+    process_group: ProcessGroup,
+    redirections: &[FdAction],
+) -> Result<Child, CommandError> {
     let display_program = argv
         .first()
         .cloned()
@@ -271,14 +290,15 @@ pub(crate) fn spawn(
         });
     }
     if pid_raw == 0 {
-        child_exec(
-            read_end.as_raw_fd(),
-            write_end.as_raw_fd(),
-            program_c.as_ptr(),
-            argv_ptrs.as_ptr(),
-            env_ptrs.as_ptr(),
+        let child_spec = ExecChildSpec {
+            program: program_c.as_ptr(),
+            argv: argv_ptrs.as_ptr(),
+            envp: env_ptrs.as_ptr(),
             process_group,
-        );
+            redirections: redirections.as_ptr(),
+            redirection_count: redirections.len(),
+        };
+        child_exec(read_end.as_raw_fd(), write_end.as_raw_fd(), &child_spec);
     }
 
     // SAFETY: checked above that fork returned a positive child PID.
@@ -291,9 +311,9 @@ pub(crate) fn spawn(
 
     match read_result {
         Ok(None) => Ok(Child { pid }),
-        Ok(Some(errno)) => {
+        Ok(Some(report)) => {
             let _ = wait_for_pid(pid);
-            Err(classify_exec_error(display_program, errno))
+            Err(classify_child_error(display_program, report))
         }
         Err(error) => {
             let _ = wait_for_pid(pid);
@@ -322,6 +342,32 @@ fn set_process_group_in_parent(pid: Pid, process_group: ProcessGroup) {
     let _ = result;
 }
 
+const REPORT_EXEC: u8 = 1;
+const REPORT_REDIRECT: u8 = 2;
+const REPORT_GROUP: u8 = 3;
+const REPORT_LEN: usize = 9;
+
+#[derive(Debug, Clone, Copy)]
+struct ChildReport {
+    kind: u8,
+    fd: i32,
+    errno: i32,
+}
+
+fn classify_child_error(program: OsString, report: ChildReport) -> CommandError {
+    match report.kind {
+        REPORT_REDIRECT => CommandError::Redirection {
+            fd: report.fd,
+            error: io::Error::from_raw_os_error(report.errno),
+        },
+        REPORT_GROUP => CommandError::System {
+            action: "set process group",
+            error: io::Error::from_raw_os_error(report.errno),
+        },
+        _ => classify_exec_error(program, report.errno),
+    }
+}
+
 fn classify_exec_error(program: OsString, errno: i32) -> CommandError {
     match errno {
         libc::ENOENT | libc::ENOTDIR => CommandError::NotFound {
@@ -335,8 +381,8 @@ fn classify_exec_error(program: OsString, errno: i32) -> CommandError {
     }
 }
 
-fn read_exec_error(read_end: &OwnedFd) -> io::Result<Option<i32>> {
-    let mut buffer = [0u8; std::mem::size_of::<i32>()];
+fn read_exec_error(read_end: &OwnedFd) -> io::Result<Option<ChildReport>> {
+    let mut buffer = [0u8; REPORT_LEN];
     let mut filled = 0;
     while filled < buffer.len() {
         match rustix::io::read(read_end, &mut buffer[filled..]) {
@@ -350,7 +396,11 @@ fn read_exec_error(read_end: &OwnedFd) -> io::Result<Option<i32>> {
     if filled == 0 {
         Ok(None)
     } else if filled == buffer.len() {
-        Ok(Some(i32::from_ne_bytes(buffer)))
+        Ok(Some(ChildReport {
+            kind: buffer[0],
+            fd: i32::from_ne_bytes([buffer[1], buffer[2], buffer[3], buffer[4]]),
+            errno: i32::from_ne_bytes([buffer[5], buffer[6], buffer[7], buffer[8]]),
+        }))
     } else {
         Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -359,36 +409,60 @@ fn read_exec_error(read_end: &OwnedFd) -> io::Result<Option<i32>> {
     }
 }
 
-fn child_exec(
-    read_fd: libc::c_int,
-    write_fd: libc::c_int,
+struct ExecChildSpec {
     program: *const libc::c_char,
     argv: *const *const libc::c_char,
     envp: *const *const libc::c_char,
     process_group: ProcessGroup,
-) -> ! {
+    redirections: *const FdAction,
+    redirection_count: usize,
+}
+
+fn child_exec(read_fd: libc::c_int, write_fd: libc::c_int, spec: &ExecChildSpec) -> ! {
     // SAFETY: read_fd is the parent's copy of the error-pipe read end; the
     // child must not keep it open.
     let _ = unsafe { libc::close(read_fd) };
 
-    let group_result = match process_group {
+    let group_result = match spec.process_group {
         ProcessGroup::Inherit => Ok(()),
         ProcessGroup::New => setpgid_raw(0, 0),
         ProcessGroup::Join(pgid) => setpgid_raw(0, pgid.as_raw_pid()),
     };
     if let Err(errno) = group_result {
-        child_fail(write_fd, errno);
+        child_fail(write_fd, REPORT_GROUP, -1, errno);
+    }
+
+    for index in 0..spec.redirection_count {
+        // SAFETY: the caller keeps the action slice alive across fork and
+        // `index` is within its length.
+        let action = unsafe { *spec.redirections.add(index) };
+        if action.src == CLOSE_FD {
+            // SAFETY: closing a descriptor is async-signal-safe; closing an
+            // already-closed destination is treated as success.
+            let result = unsafe { libc::close(action.dst) };
+            if result == -1 {
+                let errno = current_errno();
+                if errno != libc::EBADF {
+                    child_fail(write_fd, REPORT_REDIRECT, action.dst, errno);
+                }
+            }
+        } else {
+            // SAFETY: `dup2` validates descriptors and is async-signal-safe.
+            if unsafe { libc::dup2(action.src, action.dst) } == -1 {
+                child_fail(write_fd, REPORT_REDIRECT, action.dst, current_errno());
+            }
+        }
     }
 
     // SAFETY: `program`, `argv`, and `envp` point to CStrings and pointer
     // arrays built before fork and kept alive by the parent stack frame.
-    let result = unsafe { libc::execve(program, argv, envp) };
+    let result = unsafe { libc::execve(spec.program, spec.argv, spec.envp) };
     let errno = if result == -1 {
         current_errno()
     } else {
         libc::EIO
     };
-    child_fail(write_fd, errno);
+    child_fail(write_fd, REPORT_EXEC, -1, errno);
 }
 
 fn setpgid_raw(pid: libc::pid_t, pgid: libc::pid_t) -> Result<(), i32> {
@@ -401,8 +475,11 @@ fn setpgid_raw(pid: libc::pid_t, pgid: libc::pid_t) -> Result<(), i32> {
     }
 }
 
-fn child_fail(write_fd: libc::c_int, errno: i32) -> ! {
-    let bytes = errno.to_ne_bytes();
+fn child_fail(write_fd: libc::c_int, kind: u8, fd: i32, errno: i32) -> ! {
+    let mut bytes = [0u8; REPORT_LEN];
+    bytes[0] = kind;
+    bytes[1..5].copy_from_slice(&fd.to_ne_bytes());
+    bytes[5..9].copy_from_slice(&errno.to_ne_bytes());
     let mut written = 0;
     while written < bytes.len() {
         // SAFETY: the pointer and remaining length describe the valid tail of
@@ -424,6 +501,139 @@ fn child_fail(write_fd: libc::c_int, errno: i32) -> ! {
     }
     // SAFETY: `_exit` terminates the child without running parent handlers.
     unsafe { libc::_exit(126) };
+}
+
+/// Outcome of a raw fork.
+pub(crate) enum ForkOutcome {
+    Parent(Pid),
+    Child,
+}
+
+/// Forks the current process. The child returns normally and must eventually
+/// call [`exit_process`] or exec; it must not unwind through parent destructors.
+pub(crate) fn fork_process() -> io::Result<ForkOutcome> {
+    // SAFETY: `fork` has no Rust-side preconditions. The caller is single-
+    // threaded and handles the child branch without returning to the parent.
+    let raw = unsafe { libc::fork() };
+    if raw < 0 {
+        Err(io::Error::last_os_error())
+    } else if raw == 0 {
+        Ok(ForkOutcome::Child)
+    } else {
+        // SAFETY: fork returned a positive child PID.
+        Ok(ForkOutcome::Parent(unsafe { Pid::from_raw_unchecked(raw) }))
+    }
+}
+
+/// Terminates the current process immediately without running destructors.
+pub(crate) fn exit_process(status: u8) -> ! {
+    // SAFETY: `_exit` is async-signal-safe and terminates this process.
+    unsafe { libc::_exit(i32::from(status)) }
+}
+
+/// Moves a child into the requested process group (parent-side call).
+pub(crate) fn parent_set_process_group(pid: Pid, group: ProcessGroup) -> io::Result<()> {
+    let result = match group {
+        ProcessGroup::Inherit => return Ok(()),
+        ProcessGroup::New => {
+            // SAFETY: both identifiers are process and group IDs from this spawn.
+            unsafe { libc::setpgid(pid.as_raw_pid(), pid.as_raw_pid()) }
+        }
+        ProcessGroup::Join(pgid) => {
+            // SAFETY: both identifiers come from a live process and its group.
+            unsafe { libc::setpgid(pid.as_raw_pid(), pgid.as_raw_pid()) }
+        }
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Moves the calling child into the requested process group (child-side call).
+pub(crate) fn child_set_process_group(group: ProcessGroup) -> io::Result<()> {
+    let result = match group {
+        ProcessGroup::Inherit => return Ok(()),
+        ProcessGroup::New => {
+            // SAFETY: `setpgid(0, 0)` places the calling process in a new group.
+            unsafe { libc::setpgid(0, 0) }
+        }
+        ProcessGroup::Join(pgid) => {
+            // SAFETY: joining an existing live group is a valid setpgid call.
+            unsafe { libc::setpgid(0, pgid.as_raw_pid()) }
+        }
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Returns true when `path` names an executable regular file.
+pub(crate) fn is_executable_file(path: &Path) -> bool {
+    match fs::metadata(path) {
+        Ok(metadata) => metadata.is_file() && check_access_x(path).is_ok(),
+        Err(_) => false,
+    }
+}
+
+/// Replaces the current process with `program` without forking.
+///
+/// Returns the exec failure instead of returning normally.
+pub(crate) fn exec_current(program: &OsStr, argv: &[OsString], env: &[OsString]) -> CommandError {
+    let display_program = argv
+        .first()
+        .cloned()
+        .unwrap_or_else(|| program.to_os_string());
+
+    if argv.is_empty() {
+        return CommandError::InvalidArgument {
+            program: display_program,
+            reason: "missing argv[0]",
+        };
+    }
+
+    let invalid = |reason: &'static str| CommandError::InvalidArgument {
+        program: display_program.clone(),
+        reason,
+    };
+
+    let program_c = match CString::new(program.as_bytes()) {
+        Ok(value) => value,
+        Err(_) => return invalid("contains NUL byte"),
+    };
+    let mut argv_c = Vec::with_capacity(argv.len());
+    for argument in argv {
+        match CString::new(argument.as_bytes()) {
+            Ok(value) => argv_c.push(value),
+            Err(_) => return invalid("argument contains NUL byte"),
+        }
+    }
+    let mut env_c = Vec::with_capacity(env.len());
+    for entry in env {
+        match CString::new(entry.as_bytes()) {
+            Ok(value) => env_c.push(value),
+            Err(_) => return invalid("environment entry contains NUL byte"),
+        }
+    }
+
+    let mut argv_ptrs: Vec<*const libc::c_char> = argv_c.iter().map(|arg| arg.as_ptr()).collect();
+    argv_ptrs.push(std::ptr::null());
+    let mut env_ptrs: Vec<*const libc::c_char> = env_c.iter().map(|entry| entry.as_ptr()).collect();
+    env_ptrs.push(std::ptr::null());
+
+    // SAFETY: program, argv, and envp point to live NUL-terminated arrays.
+    let result = unsafe { libc::execve(program_c.as_ptr(), argv_ptrs.as_ptr(), env_ptrs.as_ptr()) };
+    let errno = if result == -1 {
+        io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(libc::EIO)
+    } else {
+        libc::EIO
+    };
+    classify_exec_error(display_program, errno)
 }
 
 /// Waits for one child, retrying on `EINTR`.

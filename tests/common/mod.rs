@@ -50,6 +50,10 @@ impl Sandbox {
         &self.work
     }
 
+    pub fn home_dir(&self) -> &Path {
+        &self.home
+    }
+
     pub fn bin_dir(&self) -> &Path {
         &self.bin
     }
