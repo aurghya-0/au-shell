@@ -21,11 +21,19 @@ If one of these assumptions changes, revisit scope and packaging; the parser →
 
 Success criteria:
 
-- Interactive use feels complete: editing, completion, persistent history, prompts, `Ctrl-C`/`Ctrl-D`/`Ctrl-Z`, and job control.
+- Interactive use feels complete: editing, persistent history, prompts, `Ctrl-C`/`Ctrl-D`/`Ctrl-Z`, and job control.
+- Interactive use improves on bash, zsh, and fish defaults: shell-owned output is cleanly formatted for the terminal, and command autocompletion is context-aware, fast, and safely quoted.
 - Scripts have a reliable core: functions, control flow, expansions, redirections, pipelines, traps, and `set` options behave as specified.
 - Failures are predictable: diagnostics carry source locations, user input never causes a panic, and data bytes are preserved.
 - Compatibility is documented: every intentional divergence from POSIX is recorded in `docs/compatibility.md`, and tests, not documentation prose, define behavior.
 - Release hygiene: tests, lints, PTY tests, stress tests, fuzz target, and benchmarks pass from a clean checkout.
+
+### Improvements over bash, zsh, and fish
+
+`aush` is not a drop-in compatibility clone, but its interactive layer targets two deliberate improvements over the default experience of bash, zsh, and fish:
+
+- **Better output formatting.** Shell-owned output—diagnostics with source excerpts, completion lists, usage text, and `type`/`command`/`jobs` listings—uses one terminal formatter with aligned columns, terminal-width wrapping, and `NO_COLOR`/non-TTY fallbacks. External command stdout and stderr remain byte-transparent and are never reformatted.
+- **Command autocompletion.** Completion is context-aware and fast, covers commands (builtins, functions, and PATH executables labeled by kind, with descriptions where available), files, directories, and variables, ranks exact matches first, and inserts correctly quoted/escaped candidates. Completion never executes shell code or blocks on subprocess work.
 
 ### Principles
 
@@ -36,11 +44,12 @@ Success criteria:
 5. **Single-threaded core.** No async runtime. A single event loop with `poll` and a signal self-pipe handles input, child status, and job control.
 6. **Boring dependencies.** Mature line editing and Unix syscall crates; no parser generator, async runtime, or custom line editor in `v0.1`.
 7. **Small compatibility surface.** Implement the listed subset completely and document the rest. Half-supported shell features are worse than explicit gaps.
+8. **Interactive quality is a feature.** Output formatting and command completion are judged against bash, zsh, and fish defaults, while command data stays byte-transparent and completion never executes code.
 
 ### Non-goals for v0.1
 
 - POSIX certification, bash/zsh compatibility, or scripts running unchanged across shells.
-- Structured-data pipelines, plugins, a package manager, remote shells, or a full-screen TUI.
+- Structured-data pipelines, plugins, a package manager, remote shells, or a full-screen TUI. Rich formatting applies to shell-owned UI only; external command output stays byte-transparent.
 - Windows support, login profiles, or system-wide configuration.
 
 ## 2. User-facing contract
@@ -63,7 +72,8 @@ History lives at `${XDG_STATE_HOME:-$HOME/.local/state}/aush/history`, is create
 
 ### Interactive behavior
 
-- Emacs-style editing through the line-editor adapter; completion covers commands, builtins, functions, PATH executables, files, directories, and variables. Completion never executes shell code.
+- Emacs-style editing through the line-editor adapter; context-aware autocompletion covers commands (builtins, functions, and PATH executables labeled by kind), files, directories, and variables, inserts properly quoted/escaped candidates, and never executes shell code.
+- Shell-owned output (diagnostics, completion lists, usage, and `type`/`command`/`jobs` listings) uses one terminal-aware formatter: aligned columns, width-aware wrapping, and `NO_COLOR`/non-TTY fallbacks. Command stdout and stderr are never reformatted.
 - Incomplete input changes the prompt to `PS2` and keeps reading. `Ctrl-C` abandons the current input or interrupts the foreground job. `Ctrl-D` sends EOF when the line is empty. `Ctrl-Z` stops the foreground job under job control.
 - `jobs`, `fg`, `bg`, `wait`, `&`, and `$!` operate on pipelines as jobs.
 - Diagnostics go to standard error with `file:line:column` and a source excerpt where available. An interactive error never exits the shell or clears its state.
@@ -154,7 +164,7 @@ Dependencies point one way: `syntax` has no OS or shell-state knowledge; `expand
 | Fuzzing | Arbitrary bytes never panic or hang the lexer/parser/arithmetic parser | `cargo-fuzz` targets from Phase 1; scheduled runs with a corpus seeded from `tests/` |
 | Benchmarks | Startup and interactive path do not regress | Startup-to-prompt, `-c true`, simple pipeline, completion, and large-output capture; baseline captured in Phase 1 |
 
-PTY acceptance scenarios must include: multiline `PS2` input, completion inserting quoted paths, history across sessions, `Ctrl-C` during input and during a foreground job, `Ctrl-D` at an empty prompt, `Ctrl-Z` then `bg`/`fg`, `jobs` state changes, `wait`, stopping a pipeline as one job, and terminal state verification after every test. Tests control `HOME`, `XDG_*`, `PATH`, `TMPDIR`, and locale so developer configuration cannot affect results.
+PTY acceptance scenarios must include: multiline `PS2` input, command autocompletion for builtins/functions/PATH with candidate kinds/descriptions, completion inserting quoted paths, completion/output formatting under narrow terminal widths and `NO_COLOR`, history across sessions, `Ctrl-C` during input and during a foreground job, `Ctrl-D` at an empty prompt, `Ctrl-Z` then `bg`/`fg`, `jobs` state changes, `wait`, stopping a pipeline as one job, and terminal state verification after every test. Tests control `HOME`, `XDG_*`, `PATH`, `TMPDIR`, and locale so developer configuration cannot affect results.
 
 ### CI and release gates
 
@@ -218,11 +228,11 @@ No calendar estimates are given. The work is divided into six phases, each with 
 ### Phase 5 — Interactive shell and job control
 
 1. **5.1 — REPL and prompts.** Interactive input loop, `PS1`/`PS2` escape rendering, rc-file loading and `--no-config`, and interactive error-continuation policy.
-2. **5.2 — Line editing, completion, and history.** Line-editor adapter, multiline `PS2` flow, completion for commands/builtins/functions/PATH/files/directories/variables with correct quoting, and lazy `0600` history persistence.
+2. **5.2 — Line editing, command autocompletion, and history.** Line-editor adapter, multiline `PS2` flow, context-aware command autocompletion (builtins/functions/PATH with candidate kind and descriptions where available), completion for files/directories/variables with correct quoting, formatted completion lists, and lazy `0600` history persistence.
 3. **5.3 — Job control.** Job model and state machine, process groups, terminal ownership, `jobs`/`fg`/`bg`/`wait`, `Ctrl-C`/`Ctrl-Z`/`Ctrl-D`, exit-with-jobs policy, and terminal restoration guard.
-4. **5.4 — PTY and terminal verification.** PTY suite for interactive scenarios, pipelines stopped and resumed as single jobs, signal/interrupt behavior, repeated fd/process leak checks, and manual smoke on each platform.
+4. **5.4 — PTY and terminal verification.** PTY suite for interactive scenarios, command autocompletion and formatted-output cases (quoting, descriptions, narrow width, `NO_COLOR`), pipelines stopped and resumed as single jobs, signal/interrupt behavior, repeated fd/process leak checks, and manual smoke on each platform.
 
-**Exit:** PTY scenarios pass; a stopped foreground pipeline resumes in foreground or background without terminal loss; repeated interrupt/exit loops leak no processes or descriptors; terminal modes are restored after normal exit, errors, and handled signals.
+**Exit:** PTY scenarios pass; command autocompletion inserts quoted candidates for commands/files and output formatting honors terminal width, `NO_COLOR`, and non-TTY fallbacks; a stopped foreground pipeline resumes in foreground or background without terminal loss; repeated interrupt/exit loops leak no processes or descriptors; terminal modes are restored after normal exit, errors, and handled signals.
 
 ### Phase 6 — Hardening and `v0.1` release
 
