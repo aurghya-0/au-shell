@@ -1,0 +1,17 @@
+[package]
+name = "au-shell"
+version = "0.1.0"
+edition = "2024"
+description = "A Unix shell written in Rust"
+publish = false
+
+[lib]
+name = "au_shell"
+path = "src/lib.rs"
+
+[[bin]]
+name = "au"
+path = "src/main.rs"
+
+[lints.rust]
+unsafe_code = "deny"

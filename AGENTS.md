@@ -5,7 +5,7 @@ Instructions for coding agents working in this repository.
 ## Project context
 
 - `au-shell` is a Unix shell written in Rust. Product scope, language surface, architecture, and phases/subphases are in `docs/plan.md`.
-- The repository is at the planning stage until `Cargo.toml` exists. Do not invent modules, commands, or test results that are not in the repository.
+- Implementation lives under `src/` and `tests/`. Inspect the repository before assuming a feature or command exists; do not invent modules or test results.
 - Implement `v0.1` scope unless the user explicitly changes it. If a change alters scope, architecture, phase/subphase completion, update `docs/plan.md`; record user-visible compatibility differences in `docs/compatibility.md` once that file exists.
 - Read the relevant sections of `docs/plan.md` before making non-trivial changes. Preserve its semantic invariants: bytes are preserved end to end, expanded text is never parsed as syntax, redirections apply in order, input units are parsed before execution, pipes cannot deadlock, and recursion is bounded.
 
@@ -28,7 +28,7 @@ Instructions for coding agents working in this repository.
 ## Verification
 
 - Before committing code, run the cheapest checks that cover the change and any edge case the request names. Inspect `Cargo.toml` and CI config for the current canonical commands once they exist.
-- After the Rust toolchain is set up, the expected gates are:
+- The current repository gates are:
   - `cargo fmt -- --check`
   - `cargo clippy --all-targets --all-features -- -D warnings`
   - `cargo test`
