@@ -13,6 +13,10 @@ path = "src/lib.rs"
 name = "au"
 path = "src/main.rs"
 
+[[bench]]
+name = "startup"
+harness = false
+
 [lints.rust]
 unsafe_code = "deny"
 

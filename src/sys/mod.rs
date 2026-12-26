@@ -4,7 +4,7 @@
 //! a `SAFETY` comment describing the invariant it relies on.
 
 #![allow(unsafe_code)]
-#![allow(dead_code)] // Wired into the evaluator in subphase 1.4.
+#![allow(dead_code)] // Some tested primitives are consumed by later phases.
 
 pub(crate) mod process;
 pub(crate) mod signal;

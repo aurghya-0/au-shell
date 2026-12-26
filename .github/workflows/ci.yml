@@ -24,3 +24,5 @@ jobs:
       - run: cargo fmt -- --check
       - run: cargo clippy --all-targets --all-features -- -D warnings
       - run: cargo test
+      - run: cargo build --release --bin au
+      - run: cargo bench --bench startup

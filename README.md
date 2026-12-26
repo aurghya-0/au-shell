@@ -2,7 +2,17 @@
 
 A Unix shell written in Rust. Scope, language contract, architecture, and delivery phases are in [docs/plan.md](docs/plan.md).
 
-**Status:** Phase 1 implementation is in progress. The CLI and execution engine are not complete yet.
+**Status:** Phase 1 vertical slice is implemented. `au` runs simple literal commands from `-c`, a script file, standard input, or a fallback interactive prompt. Expansions, pipelines, redirections, job control, and builtins other than `exit` are not implemented yet.
+
+## Usage
+
+```text
+au -c '/bin/echo hello'
+au script.au
+au
+```
+
+`au` reads interactive input when no command or script is selected and standard input and standard error are terminals. Interactive mode uses the temporary fallback prompt `au> ` and exits on `exit` or EOF. Unsupported unquoted control operators such as `|`, `&`, `<`, `>`, `(`, and `)` are rejected with a syntax error rather than treated as literal arguments.
 
 ## Development
 
@@ -22,4 +32,8 @@ Before submitting changes, run the checks in `.github/workflows/ci.yml`:
 cargo fmt -- --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test
+cargo build --release --bin au
+cargo bench --bench startup
 ```
+
+The benchmark baseline and methodology are recorded in [`benches/README.md`](benches/README.md).

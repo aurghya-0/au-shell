@@ -3,7 +3,10 @@
 pub mod cli;
 pub mod diag;
 pub mod exit;
+pub mod syntax;
 
+mod eval;
+mod interactive;
 mod sys;
 
 use std::ffi::OsString;
@@ -30,10 +33,7 @@ where
             println!("{}", cli::version_text());
             exit::SUCCESS
         }
-        Ok(cli::Action::Run(_invocation)) => {
-            eprintln!("au: command execution is not available yet");
-            exit::GENERAL
-        }
+        Ok(cli::Action::Run(invocation)) => eval::run(invocation),
         Err(error) => {
             eprintln!("{}", error.render());
             exit::USAGE

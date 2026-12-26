@@ -17,7 +17,7 @@ pub fn from_signal(signal: i32) -> u8 {
 }
 
 /// Truncates an exit operand to the low eight bits, as `exit N` does.
-pub fn truncate(code: i32) -> u8 {
+pub fn truncate(code: i64) -> u8 {
     (code & 0xff) as u8
 }
 

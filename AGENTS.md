@@ -32,5 +32,6 @@ Instructions for coding agents working in this repository.
   - `cargo fmt -- --check`
   - `cargo clippy --all-targets --all-features -- -D warnings`
   - `cargo test`
+  - `cargo build --release --bin au && cargo bench --bench startup` (benchmark smoke; skip for documentation-only changes)
 - Add or update tests for behavior changes. Terminal, job-control, and interactive changes additionally require PTY or documented manual verification as described in `docs/plan.md`; never report a check as passed unless it was actually run.
 - Documentation-only changes do not require running the Rust test suite.

@@ -451,7 +451,7 @@ pub(crate) fn wait_for_pid(pid: Pid) -> io::Result<WaitStatus> {
 /// Maps a wait status to the shell's exit status convention.
 pub(crate) fn status_to_exit_code(status: WaitStatus) -> u8 {
     if let Some(code) = status.exit_status() {
-        exit::truncate(code)
+        exit::truncate(i64::from(code))
     } else if let Some(signal) = status.terminating_signal() {
         exit::from_signal(signal)
     } else if let Some(signal) = status.stopping_signal() {
