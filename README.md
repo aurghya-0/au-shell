@@ -2,17 +2,21 @@
 
 A Unix shell written in Rust. Scope, language contract, architecture, and delivery phases are in [docs/plan.md](docs/plan.md).
 
-**Status:** Phase 1 vertical slice is implemented. `aush` runs simple literal commands from `-c`, a script file, standard input, or a fallback interactive prompt. Expansions, pipelines, redirections, job control, and builtins other than `exit` are not implemented yet.
+**Status:** Phase 2 parser and core execution are implemented. `aush` supports literal commands, quoting and comments, assignments, pipelines, `&&`/`||`/`;`/`&` lists, `!`, brace groups, subshells, ordered redirections including here-documents, background jobs with `wait`, `exec`, and the base builtins (`cd`, `pwd`, `export`, `unset`, `echo`, `printf`, `true`, `false`, `exit`, `wait`, `exec`, `command`, `type`). Parameter/tilde/arithmetic/command-substitution expansion, field splitting and globbing, functions and control flow, interactive editing/completion/history, `trap`, and job control are not implemented yet.
 
 ## Usage
 
 ```text
-aush -c '/bin/echo hello'
+aush -c 'printf "%s\n" hello | /bin/cat'
+aush -c '/bin/cat <<EOF
+here-document payload
+EOF'
+aush -c 'sleep 0.1 & wait; echo done'
 aush script.aush
 aush
 ```
 
-`aush` reads interactive input when no command or script is selected and standard input and standard error are terminals. Interactive mode uses the temporary fallback prompt `aush> ` and exits on `exit` or EOF. Unsupported unquoted control operators such as `|`, `&`, `<`, `>`, `(`, and `)` are rejected with a syntax error rather than treated as literal arguments.
+Redirections are applied left to right per command, and pipeline stages run in isolated child shells. `aush` reads interactive input when no command or script is selected and standard input and standard error are terminals; the temporary fallback uses `aush> ` at the start of a unit and `> ` while a unit is incomplete.
 
 ## Development
 
