@@ -4,6 +4,8 @@ pub mod cli;
 pub mod diag;
 pub mod exit;
 
+mod sys;
+
 use std::ffi::OsString;
 use std::io::{self, IsTerminal};
 

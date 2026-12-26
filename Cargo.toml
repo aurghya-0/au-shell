@@ -15,3 +15,7 @@ path = "src/main.rs"
 
 [lints.rust]
 unsafe_code = "deny"
+
+[dependencies]
+libc = "0.2"
+rustix = { version = "1.1.7", default-features = false, features = ["event", "pipe", "process", "std"] }
