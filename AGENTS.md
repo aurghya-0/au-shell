@@ -4,9 +4,9 @@ Instructions for coding agents working in this repository.
 
 ## Project context
 
-- `au-shell` is a Unix shell written in Rust. Product scope, language surface, architecture, and milestones are in `docs/plan.md`.
+- `au-shell` is a Unix shell written in Rust. Product scope, language surface, architecture, and phases/subphases are in `docs/plan.md`.
 - The repository is at the planning stage until `Cargo.toml` exists. Do not invent modules, commands, or test results that are not in the repository.
-- Implement `v0.1` scope unless the user explicitly changes it. If a change alters scope, architecture, or milestone completion, update `docs/plan.md`; record user-visible compatibility differences in `docs/compatibility.md` once that file exists.
+- Implement `v0.1` scope unless the user explicitly changes it. If a change alters scope, architecture, phase/subphase completion, update `docs/plan.md`; record user-visible compatibility differences in `docs/compatibility.md` once that file exists.
 - Read the relevant sections of `docs/plan.md` before making non-trivial changes. Preserve its semantic invariants: bytes are preserved end to end, expanded text is never parsed as syntax, redirections apply in order, input units are parsed before execution, pipes cannot deadlock, and recursion is bounded.
 
 ## Git workflow

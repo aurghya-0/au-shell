@@ -151,8 +151,8 @@ Dependencies point one way: `syntax` has no OS or shell-state knowledge; `expand
 | Differential | POSIX-defined cases agree with a reference shell | Optional developer/CI job against `dash` only where POSIX defines behavior; disagreements become either a bug or a line in `docs/compatibility.md` |
 | PTY integration | Interactive behavior and job control | Real pseudo-terminal at a fixed window size; prompt/output polling with deadlines, never sleeps; sends control bytes directly; kills the child process group in cleanup |
 | Stress and edges | Large data and hostile inputs do not hang, corrupt, or leak | Payloads larger than a pipe buffer, deep nesting, non-UTF-8 paths and environments, closed descriptors, `EPIPE`, permission failures, unset/empty `PATH`, redirection failures, `E2BIG`, repeated pipelines checking fd/process cleanup |
-| Fuzzing | Arbitrary bytes never panic or hang the lexer/parser/arithmetic parser | `cargo-fuzz` targets from M0; scheduled runs with a corpus seeded from `tests/` |
-| Benchmarks | Startup and interactive path do not regress | Startup-to-prompt, `-c true`, simple pipeline, completion, and large-output capture; baseline captured in M0 |
+| Fuzzing | Arbitrary bytes never panic or hang the lexer/parser/arithmetic parser | `cargo-fuzz` targets from Phase 1; scheduled runs with a corpus seeded from `tests/` |
+| Benchmarks | Startup and interactive path do not regress | Startup-to-prompt, `-c true`, simple pipeline, completion, and large-output capture; baseline captured in Phase 1 |
 
 PTY acceptance scenarios must include: multiline `PS2` input, completion inserting quoted paths, history across sessions, `Ctrl-C` during input and during a foreground job, `Ctrl-D` at an empty prompt, `Ctrl-Z` then `bg`/`fg`, `jobs` state changes, `wait`, stopping a pipeline as one job, and terminal state verification after every test. Tests control `HOME`, `XDG_*`, `PATH`, `TMPDIR`, and locale so developer configuration cannot affect results.
 
@@ -168,60 +168,68 @@ cargo test
 
 A `v0.1` release additionally requires:
 
-- Every milestone exit criterion below is met on both supported platforms.
+- Every phase exit criterion below is met on both supported platforms.
 - The PTY suite and stress suite pass; the parser fuzz target has run clean for the agreed pre-release window.
 - `docs/compatibility.md` matches implemented behavior; deferred features are listed.
-- Benchmarks show no unexplained regression beyond 10% from the M0 baseline for startup or simple command latency.
+- Benchmarks show no unexplained regression beyond 10% from the Phase 1 baseline for startup or simple command latency.
 - No open data-loss, wrong-command-execution, terminal-corruption, deadlock, or fd-leak bugs.
 - Release binaries are built from a tagged commit with checksums and smoke-tested from a clean install.
 
-## 6. Milestones
+## 6. Phases and subphases
 
-No calendar estimates are given; each milestone is gated by observable behavior.
+No calendar estimates are given. The work is divided into six phases, each with four independently verifiable subphases (a small phase may be reduced to two). Every subphase is complete only when its tests or artifacts are committed and green, and each phase is gated by observable behavior.
 
-### M0 — Foundation and vertical slice
+### Phase 1 — Foundation and vertical slice
 
-- Cargo project, library/binary split, CI on Linux and macOS, formatting/lint/test gates.
-- CLI modes and exit-status mapping; minimal lexer/parser for simple commands, quoting, and basic arguments.
-- `src/sys` fork/exec path with process-group support, `O_CLOEXEC` exec-error reporting, and signal-safe self-pipe groundwork.
-- Diagnostics with source spans; initial test harnesses (black-box CLI, PTY harness stub), benchmark baseline, and fuzz target skeleton.
-- A simple interactive prompt that can run one external command line.
+1. **1.1 — Repository and quality gates.** Cargo package with library/binary split, CI on Linux and macOS, formatting/lint/test gates, and documentation wiring.
+2. **1.2 — CLI and diagnostics.** Argument parsing, invocation modes, exit-status mapping, diagnostic rendering with source spans, and interactive/non-interactive selection.
+3. **1.3 — Unix process layer.** `src/sys` fork/exec, process groups, `O_CLOEXEC` exec-error reporting, signal self-pipe and wait primitives, and safe temporary-file helper.
+4. **1.4 — Vertical slice and test scaffolding.** Minimal lexer/parser for simple commands and literal arguments, fallback interactive prompt, black-box CLI harness, PTY harness stub, benchmark baseline, and fuzz-target skeleton.
 
-**Exit:** `au -c` runs external commands with correct `0`/`126`/`127`/signal statuses; `au FILE` works; missing and non-executable commands report the right errors; PTY harness can start the shell, see a prompt, and run `exit`; CI and benchmarks are green.
+**Exit:** `au -c` runs external commands with correct `0`/`126`/`127`/signal statuses; `au FILE` works; missing and non-executable commands report the right errors; the PTY harness starts the shell, sees a prompt, and runs `exit`; CI and benchmarks are green.
 
-### M1 — Core language and execution
+### Phase 2 — Parser and core execution
 
-- `v0.1` grammar for simple commands, assignments, pipelines, lists, background `&`, grouping, subshells, and redirections including here-docs.
-- Expansion engine: quoting, variables, special/positional parameters, tilde, command substitution, read-only arithmetic, IFS splitting, pathname expansion, quote removal.
-- Shell state and stateful builtins: variables/export, `cd`/`pwd`, `set`, `shift`, `source`, `exit`, `return`, `wait`, `command`, `type`, `echo`, `printf`, `test`/`[`.
-- Core invariant tests: expanded text is never parsed as syntax; bytes survive non-UTF-8 paths/arguments; redirection order; large here-doc and command-substitution payloads do not deadlock.
+1. **2.1 — Lexer, AST, and completeness.** Byte-span lexer for quoting, escapes, comments, and line continuation; typed AST; parser returns `Complete`, `Incomplete`, or `Error`; parse-before-execute contract and nesting limits.
+2. **2.2 — Core grammar and redirections.** Simple commands, assignments, pipelines, lists, background and negation, grouping, subshells, redirection syntax and ordered application, and here-doc parsing including quoted delimiters.
+3. **2.3 — Evaluator and process execution.** `CommandPlan` construction, byte-preserving argv/env, fork/exec with redirections, pipeline stages in child process groups, background jobs, `$!`, `wait`, `exec`, and accurate `126`/`127`/signal reporting.
+4. **2.4 — Base state and builtins.** Assignment/export/unset, `cd`/`pwd`, `echo`, `printf`, `true`, `false`, `command`, `type`, and `exit`; literal redirection and status behavior.
 
-**Exit:** non-interactive scripts using the core language run end to end; pipelines and redirections match the conformance cases; background pid/status and `wait` work; startup and simple-command benchmarks are stable enough to track.
+**Exit:** literal commands, lists, pipelines, subshells, grouping, background execution, and ordered redirections match conformance cases; here-doc payloads larger than a pipe buffer do not deadlock; parse-before-execute and byte preservation are tested.
 
-### M2 — Scripting
+### Phase 3 — Expansion and data semantics
 
-- Functions, `local`, control flow, `case`, subshell/group behavior, positional parameters, `read`, traps, and `set` options including the `set -e` matrix.
-- `source`/`.` semantics and rc-file execution path.
-- Conformance suite covering expansion edge cases, glob dotfile/no-match rules, statuses, trap timing, and function scope.
-- Representative scripts: dotfile bootstrap, argument handling with `case`, loop-based file processing, and a script using `trap ... EXIT` for cleanup.
+1. **3.1 — Quotedness model and basic expansion.** Segmented fields with quoted/unquoted provenance, quote removal, tilde expansion, `$x`/`${x}`, positional parameters, and special parameters (`$?`, `$$`, `$#`, `$@`, `$*`).
+2. **3.2 — Parameter and arithmetic expansion.** Defaults, alternates, errors, length, and trim operators (`:-`, `:=`, `:?`, `:+`, `#`, `##`, `%`, `%%`, `${#x}`); read-only integer arithmetic `$((...))` with bounded nesting.
+3. **3.3 — Command substitution.** `$(...)` parsed to AST at parse time, subshell evaluation, trailing-newline trimming, nested substitutions, concurrent pipe draining, and status propagation into expansion context.
+4. **3.4 — Field splitting, pathname expansion, and byte stress.** IFS splitting only on unquoted expansion output; `*`, `?`, and `[...]` dotfile/no-match rules; non-UTF-8 argv/env/path tests; large-output stress and the expansion conformance matrix.
 
-**Exit:** every feature in the language-scope table's scripting rows has conformance coverage; representative scripts pass; no known semantic gaps inside the committed scope.
+**Exit:** expansion ordering and quotedness match the conformance matrix; expanded text is never parsed as syntax; bytes survive non-UTF-8 data; large command substitutions and here-docs do not deadlock.
 
-### M3 — Interactive shell and job control
+### Phase 4 — Scripting and shell state
 
-- Line-editor adapter, prompt rendering with `PS1`/`PS2`, completion, persistent history, rc loading, and `--no-config`.
-- Full job table and state machine: process groups, terminal ownership, `jobs`, `fg`, `bg`, `wait`, `Ctrl-C`/`Ctrl-Z`/`Ctrl-D`, exit-with-jobs policy, terminal restoration guard.
-- PTY test suite for interactive scenarios, including pipelines stopped and resumed as single jobs and signal/interrupt behavior.
-- Manual smoke checklist run in a real terminal on each platform.
+1. **4.1 — Functions and parameters.** `name() { ...; }`, call frames, dynamically scoped `local`, positional parameters for scripts and functions, and `shift`.
+2. **4.2 — Control flow and tests.** `if`/`elif`/`else`/`fi`, `for`, `while`/`until`, `case`, `break`/`continue`/`return`, `test`/`[`, and status propagation through compound commands.
+3. **4.3 — Script integration and options.** `source`/`.` semantics, `read`, `set` flags and `pipefail`, the `set -e` conformance matrix, and the execution path later used for interactive rc files.
+4. **4.4 — Traps and scripting verification.** Trap state and `EXIT`/`HUP`/`INT`/`QUIT`/`TERM` handling between commands; script exit policy; scripting conformance suite and representative scripts (dotfile bootstrap, argument handling with `case`, loop-based file processing, `trap ... EXIT` cleanup).
 
-**Exit:** PTY scenarios pass; a stopped foreground pipeline can be resumed in foreground or background without terminal loss; repeated interrupt/exit loops leak no processes or descriptors; terminal modes are restored after normal exit, errors, and handled signals.
+**Exit:** every scripting row in the language-scope table has conformance coverage; representative scripts pass; no known semantic gaps remain inside the committed scope.
 
-### M4 — Hardening and `v0.1` release
+### Phase 5 — Interactive shell and job control
 
-- Fix issues found by stress/fuzz/manual testing within the committed scope; reject new features unless the scope is explicitly revised.
-- Documentation: README, command and language reference, compatibility ledger, build/install instructions, release checklist.
-- Reproducible release builds, checksums, clean-machine install smoke test, final fuzz and benchmark runs.
-- Tag and publish `v0.1`.
+1. **5.1 — REPL and prompts.** Interactive input loop, `PS1`/`PS2` escape rendering, rc-file loading and `--no-config`, and interactive error-continuation policy.
+2. **5.2 — Line editing, completion, and history.** Line-editor adapter, multiline `PS2` flow, completion for commands/builtins/functions/PATH/files/directories/variables with correct quoting, and lazy `0600` history persistence.
+3. **5.3 — Job control.** Job model and state machine, process groups, terminal ownership, `jobs`/`fg`/`bg`/`wait`, `Ctrl-C`/`Ctrl-Z`/`Ctrl-D`, exit-with-jobs policy, and terminal restoration guard.
+4. **5.4 — PTY and terminal verification.** PTY suite for interactive scenarios, pipelines stopped and resumed as single jobs, signal/interrupt behavior, repeated fd/process leak checks, and manual smoke on each platform.
+
+**Exit:** PTY scenarios pass; a stopped foreground pipeline resumes in foreground or background without terminal loss; repeated interrupt/exit loops leak no processes or descriptors; terminal modes are restored after normal exit, errors, and handled signals.
+
+### Phase 6 — Hardening and `v0.1` release
+
+1. **6.1 — Stress, fuzz, and performance pass.** Final stress and edge tests, scheduled parser fuzz run, benchmark comparison against the Phase 1 baseline, and fixes limited to committed scope.
+2. **6.2 — Documentation and compatibility ledger.** README, command and language reference, `docs/compatibility.md`, build/install instructions, and release checklist.
+3. **6.3 — Release artifacts.** Reproducible builds from the release commit, checksums, and clean-machine install smoke tests on Linux and macOS.
+4. **6.4 — Release gate and publication.** Verify all phase exits and release gates, obtain explicit user authorization for git push and release publication, then tag and publish `v0.1`.
 
 **Exit:** all release gates in section 5 pass.
 
@@ -235,16 +243,16 @@ Aliases, programmable completion, vi editing mode, `eval`, arrays, `<<<`/`&>`, b
 | --- | --- | --- |
 | Compatibility scope creep | "Just like bash" expands forever and delays a usable shell | Fixed language table, explicit non-goals, compatibility ledger, cut or defer rather than half-implement |
 | Expansion semantics bugs | Splitting and globbing quotedness is the most error-prone shell area | Segment-level quotedness model, conformance matrix, targeted fuzz/property cases |
-| Job-control races and terminal corruption | Hard to fix later if process groups are bolted on | Process-group support in M0, single-threaded event loop, PTY tests, terminal guard, manual real-terminal checks |
+| Job-control races and terminal corruption | Hard to fix later if process groups are bolted on | Process-group support in Phase 1, single-threaded event loop, PTY tests, terminal guard, manual real-terminal checks |
 | Pipe and here-doc deadlocks | Large payloads freeze scripts and tests | No write-before-drain paths, unlinked temp files for here-docs, >pipe-buffer stress tests |
 | Platform drift between Linux and macOS | Syscall and terminal behavior differ in small, late-discovered ways | Narrow `src/sys` surface, CI on both platforms, avoid Linux-only primitives on required paths |
-| Performance regressions | Shell startup and completion latency are visible on every command | M0 benchmarks, lazy PATH/history/completion work, no allocation inside child exec path, regression gate |
+| Performance regressions | Shell startup and completion latency are visible on every command | Phase 1 benchmarks, lazy PATH/history/completion work, no allocation inside child exec path, regression gate |
 | Unsafe/syscall bugs | Memory corruption or signal-handler misuse can lose data | Deny unsafe outside audited wrappers, async-signal-safe handlers, no work between fork and exec, review checklist |
 | User expectations from other shells | Missing aliases/eval/features can read as bugs rather than scope | Explicit docs and clear diagnostics for unsupported syntax; defer deliberately |
 
 ## 8. Assumptions to validate at kickoff
 
-These do not block starting M0; they change scope if the defaults are wrong:
+These do not block starting Phase 1; they change scope if the defaults are wrong:
 
 - Working name and binary name: `au`.
 - Supported OS baselines and release artifact formats for Linux and macOS.
