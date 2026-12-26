@@ -41,19 +41,19 @@ fn command_mode_maps_statuses_and_exit_builtin() {
 
     let output = sandbox.run(["-c", "exit not-a-number"]);
     assert_eq!(output.status.code(), Some(2));
-    assert_eq!(stderr(&output), "au: exit: numeric argument required\n");
+    assert_eq!(stderr(&output), "aush: exit: numeric argument required\n");
 }
 
 #[test]
 fn missing_and_non_executable_commands_report_errors() {
     let sandbox = Sandbox::new("errors");
 
-    let output = sandbox.run(["-c", "missing-au-command"]);
+    let output = sandbox.run(["-c", "missing-aush-command"]);
     assert_eq!(output.status.code(), Some(127));
     assert!(output.stdout.is_empty());
     assert_eq!(
         stderr(&output),
-        "au: missing-au-command: command not found\n"
+        "aush: missing-aush-command: command not found\n"
     );
 
     write_file(
@@ -65,7 +65,7 @@ fn missing_and_non_executable_commands_report_errors() {
     assert_eq!(output.status.code(), Some(126));
     assert!(output.stdout.is_empty());
     let message = stderr(&output);
-    assert!(message.starts_with("au: ./blocked: "));
+    assert!(message.starts_with("aush: ./blocked: "));
     assert!(message.contains("Permission denied"));
 
     write_file(
@@ -75,13 +75,13 @@ fn missing_and_non_executable_commands_report_errors() {
     );
     let output = sandbox.run(["-c", "blocked-in-path"]);
     assert_eq!(output.status.code(), Some(126));
-    assert!(stderr(&output).starts_with("au: blocked-in-path: "));
+    assert!(stderr(&output).starts_with("aush: blocked-in-path: "));
 }
 
 #[test]
 fn script_files_run_multiple_commands() {
     let sandbox = Sandbox::new("script");
-    let path = sandbox.work_dir().join("script.au");
+    let path = sandbox.work_dir().join("script.aush");
     fs::write(&path, b"/bin/echo first\n/bin/echo second\n").unwrap();
 
     let output = sandbox.run([path.as_os_str()]);
@@ -93,13 +93,13 @@ fn script_files_run_multiple_commands() {
 #[test]
 fn unreadable_scripts_report_an_error() {
     let sandbox = Sandbox::new("missing-script");
-    let path = sandbox.work_dir().join("missing.au");
+    let path = sandbox.work_dir().join("missing.aush");
     let output = sandbox.run([path.as_os_str()]);
 
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     let message = stderr(&output);
-    assert!(message.starts_with(&format!("au: {}: ", path.display())));
+    assert!(message.starts_with(&format!("aush: {}: ", path.display())));
     assert!(message.contains("No such file or directory"));
 }
 
@@ -113,12 +113,12 @@ fn stdin_mode_reads_noninteractive_commands() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn au");
+        .expect("spawn aush");
     let mut child_stdin = child.stdin.take().expect("piped stdin");
     child_stdin.write_all(b"/bin/echo from-stdin\n").unwrap();
     drop(child_stdin);
 
-    let output = child.wait_with_output().expect("wait for au");
+    let output = child.wait_with_output().expect("wait for aush");
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(output.stdout.as_slice(), b"from-stdin\n");
     assert!(output.stderr.is_empty());
@@ -135,7 +135,7 @@ fn syntax_errors_use_source_diagnostics_and_prevent_execution() {
     assert!(message.contains("<command>:1:8: error: unsupported shell syntax: |"));
     assert!(message.contains("1 | echo a | b"));
 
-    let path = sandbox.work_dir().join("bad.au");
+    let path = sandbox.work_dir().join("bad.aush");
     fs::write(&path, b"/bin/echo before\necho 'unterminated\n").unwrap();
     let output = sandbox.run([path.as_os_str()]);
     assert_eq!(output.status.code(), Some(2));
@@ -154,14 +154,14 @@ fn help_and_version_exit_successfully() {
 
     let output = sandbox.run(["--help"]);
     assert_eq!(output.status.code(), Some(0));
-    assert!(output.stdout.starts_with(b"Usage: au [OPTIONS]"));
+    assert!(output.stdout.starts_with(b"Usage: aush [OPTIONS]"));
     assert!(output.stderr.is_empty());
 
     let output = sandbox.run(["--version"]);
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
         output.stdout.as_slice(),
-        format!("au {}\n", env!("CARGO_PKG_VERSION")).as_bytes()
+        format!("aush {}\n", env!("CARGO_PKG_VERSION")).as_bytes()
     );
     assert!(output.stderr.is_empty());
 }
@@ -175,6 +175,6 @@ fn usage_errors_return_status_two() {
     assert!(output.stdout.is_empty());
     assert_eq!(
         stderr(&output),
-        "au: unknown option: --bad\nTry 'au --help' for more information.\n"
+        "aush: unknown option: --bad\nTry 'aush --help' for more information.\n"
     );
 }

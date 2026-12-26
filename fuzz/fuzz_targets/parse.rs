@@ -3,5 +3,5 @@
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    let _ = au_shell::syntax::parse_program(data);
+    let _ = aush::syntax::parse_program(data);
 });

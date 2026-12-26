@@ -62,17 +62,17 @@ impl CliError {
     /// Full multi-line message for standard error.
     pub fn render(&self) -> String {
         format!(
-            "au: {}\nTry 'au --help' for more information.",
+            "aush: {}\nTry 'aush --help' for more information.",
             self.message
         )
     }
 }
 
-/// Help text printed by `au --help`.
+/// Help text printed by `aush --help`.
 pub const HELP_TEXT: &str = "\
-Usage: au [OPTIONS] [FILE [ARGS...]]
-       au [OPTIONS] -c COMMAND [NAME [ARGS...]]
-       au [OPTIONS] -s [ARGS...]
+Usage: aush [OPTIONS] [FILE [ARGS...]]
+       aush [OPTIONS] -c COMMAND [NAME [ARGS...]]
+       aush [OPTIONS] -s [ARGS...]
 
 Options:
   -c COMMAND      Read commands from COMMAND
@@ -167,7 +167,7 @@ where
 
     let (input, shell_name, positional, auto_interactive) = if let Some(command) = command {
         let mut operands = operands.into_iter();
-        let shell_name = operands.next().unwrap_or_else(|| OsString::from("au"));
+        let shell_name = operands.next().unwrap_or_else(|| OsString::from("aush"));
         (
             InputSource::Command(command),
             shell_name,
@@ -177,12 +177,12 @@ where
     } else if operands.is_empty() {
         (
             InputSource::Stdin,
-            OsString::from("au"),
+            OsString::from("aush"),
             Vec::new(),
             !read_stdin && tty.stdin && tty.stderr,
         )
     } else if read_stdin {
-        (InputSource::Stdin, OsString::from("au"), operands, false)
+        (InputSource::Stdin, OsString::from("aush"), operands, false)
     } else {
         let mut operands = operands.into_iter();
         let file = operands.next().expect("operands is non-empty");
@@ -204,9 +204,9 @@ where
     }))
 }
 
-/// Version line printed by `au --version`.
+/// Version line printed by `aush --version`.
 pub fn version_text() -> String {
-    format!("au {VERSION}")
+    format!("aush {VERSION}")
 }
 
 #[cfg(test)]
@@ -240,7 +240,7 @@ mod tests {
                 input: InputSource::Command(OsString::from("echo hi")),
                 interactive: false,
                 read_config: false,
-                shell_name: OsString::from("au"),
+                shell_name: OsString::from("aush"),
                 positional: Vec::new(),
             })
         );
@@ -265,7 +265,7 @@ mod tests {
                 input: InputSource::Command(OsString::from("echo hi")),
                 interactive: true,
                 read_config: true,
-                shell_name: OsString::from("au"),
+                shell_name: OsString::from("aush"),
                 positional: Vec::new(),
             })
         );
@@ -275,7 +275,7 @@ mod tests {
                 input: InputSource::Command(OsString::from("echo hi")),
                 interactive: true,
                 read_config: true,
-                shell_name: OsString::from("au"),
+                shell_name: OsString::from("aush"),
                 positional: Vec::new(),
             })
         );
@@ -284,12 +284,12 @@ mod tests {
     #[test]
     fn parses_script_file_and_positional_arguments() {
         assert_eq!(
-            parse(&["script.au", "one", "-c", "two"], tty()).unwrap(),
+            parse(&["script.aush", "one", "-c", "two"], tty()).unwrap(),
             Action::Run(Invocation {
-                input: InputSource::File(OsString::from("script.au")),
+                input: InputSource::File(OsString::from("script.aush")),
                 interactive: false,
                 read_config: false,
-                shell_name: OsString::from("script.au"),
+                shell_name: OsString::from("script.aush"),
                 positional: args(&["one", "-c", "two"]),
             })
         );
@@ -303,7 +303,7 @@ mod tests {
                 input: InputSource::Stdin,
                 interactive: true,
                 read_config: true,
-                shell_name: OsString::from("au"),
+                shell_name: OsString::from("aush"),
                 positional: Vec::new(),
             })
         );
@@ -338,7 +338,7 @@ mod tests {
                 input: InputSource::Stdin,
                 interactive: false,
                 read_config: false,
-                shell_name: OsString::from("au"),
+                shell_name: OsString::from("aush"),
                 positional: args(&["one", "-i"]),
             })
         );
@@ -445,12 +445,12 @@ mod tests {
         let error = parse(&["--wat"], non_tty()).unwrap_err();
         assert_eq!(
             error.render(),
-            "au: unknown option: --wat\nTry 'au --help' for more information."
+            "aush: unknown option: --wat\nTry 'aush --help' for more information."
         );
     }
 
     #[test]
     fn version_text_includes_package_version() {
-        assert_eq!(version_text(), format!("au {VERSION}"));
+        assert_eq!(version_text(), format!("aush {VERSION}"));
     }
 }

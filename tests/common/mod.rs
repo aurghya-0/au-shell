@@ -26,7 +26,7 @@ impl Sandbox {
     pub fn new(label: &str) -> Self {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let root =
-            std::env::temp_dir().join(format!("au-shell-it-{}-{label}-{id}", std::process::id()));
+            std::env::temp_dir().join(format!("aush-it-{}-{label}-{id}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
 
         let home = root.join("home");
@@ -55,7 +55,7 @@ impl Sandbox {
     }
 
     pub fn command(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_au"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_aush"));
         command.env_clear();
         command.env("HOME", &self.home);
         command.env("TMPDIR", &self.tmp);
@@ -73,7 +73,7 @@ impl Sandbox {
         self.command()
             .args(args)
             .output()
-            .expect("failed to run au")
+            .expect("failed to run aush")
     }
 
     pub fn env_pairs(&self) -> Vec<(OsString, OsString)> {

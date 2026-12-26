@@ -57,7 +57,7 @@ fn candidate_path(base: &Path) -> PathBuf {
     hasher.write_u32(std::process::id());
     hasher.write_u64(TEMP_COUNTER.fetch_add(1, Ordering::Relaxed));
     let suffix = hasher.finish();
-    base.join(format!("au-{}-{suffix:016x}.tmp", std::process::id()))
+    base.join(format!("aush-{}-{suffix:016x}.tmp", std::process::id()))
 }
 
 #[cfg(test)]

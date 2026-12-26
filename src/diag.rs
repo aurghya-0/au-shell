@@ -260,18 +260,18 @@ mod tests {
 
     #[test]
     fn renders_single_line_with_caret() {
-        let source = Source::new("cmd.au", "echo ok\n");
+        let source = Source::new("cmd.aush", "echo ok\n");
         let diagnostic = Diagnostic::error("unexpected token", Span::new(5, 7));
 
         assert_eq!(
             diagnostic.render(Some(&source)),
-            "cmd.au:1:6: error: unexpected token\n  |\n1 | echo ok\n  |      ^^"
+            "cmd.aush:1:6: error: unexpected token\n  |\n1 | echo ok\n  |      ^^"
         );
     }
 
     #[test]
     fn tracks_lines_tabs_and_caret_indent() {
-        let source = Source::new("script.au", "first line\n\tsecond word\n");
+        let source = Source::new("script.aush", "first line\n\tsecond word\n");
         let offset = source
             .bytes()
             .windows(b"second".len())
@@ -281,51 +281,51 @@ mod tests {
 
         assert_eq!(
             diagnostic.render(Some(&source)),
-            "script.au:2:2: error: bad word\n  |\n2 | \tsecond word\n  | \t^^^^^^"
+            "script.aush:2:2: error: bad word\n  |\n2 | \tsecond word\n  | \t^^^^^^"
         );
     }
 
     #[test]
     fn handles_crlf_without_showing_carriage_return() {
-        let source = Source::new("dos.au", "abc\r\n");
+        let source = Source::new("dos.aush", "abc\r\n");
         let diagnostic = Diagnostic::error("bad", Span::new(1, 3));
 
         assert_eq!(
             diagnostic.render(Some(&source)),
-            "dos.au:1:2: error: bad\n  |\n1 | abc\n  |  ^^"
+            "dos.aush:1:2: error: bad\n  |\n1 | abc\n  |  ^^"
         );
     }
 
     #[test]
     fn renders_empty_span_at_eof() {
-        let source = Source::new("eof.au", "abc");
+        let source = Source::new("eof.aush", "abc");
         let diagnostic = Diagnostic::error("expected command", Span::at(3));
 
         assert_eq!(
             diagnostic.render(Some(&source)),
-            "eof.au:1:4: error: expected command\n  |\n1 | abc\n  |    ^"
+            "eof.aush:1:4: error: expected command\n  |\n1 | abc\n  |    ^"
         );
     }
 
     #[test]
     fn clamps_spans_that_cross_lines_and_out_of_bounds() {
-        let source = Source::new("multi.au", "one\ntwo\n");
+        let source = Source::new("multi.aush", "one\ntwo\n");
         let diagnostic = Diagnostic::error("long span", Span::new(1, 100));
 
         assert_eq!(
             diagnostic.render(Some(&source)),
-            "multi.au:1:2: error: long span\n  |\n1 | one\n  |  ^^"
+            "multi.aush:1:2: error: long span\n  |\n1 | one\n  |  ^^"
         );
     }
 
     #[test]
     fn handles_invalid_utf8_without_panicking() {
-        let source = Source::new("bytes.au", vec![b'a', 0xff, b'b']);
+        let source = Source::new("bytes.aush", vec![b'a', 0xff, b'b']);
         let diagnostic = Diagnostic::error("bad byte", Span::new(1, 2));
 
         assert_eq!(
             diagnostic.render(Some(&source)),
-            "bytes.au:1:2: error: bad byte\n  |\n1 | a\u{fffd}b\n  |  ^"
+            "bytes.aush:1:2: error: bad byte\n  |\n1 | a\u{fffd}b\n  |  ^"
         );
     }
 
@@ -337,14 +337,14 @@ mod tests {
 
     #[test]
     fn renders_diagnostics_without_spans_and_warnings() {
-        let source = Source::new("warn.au", "abc");
+        let source = Source::new("warn.aush", "abc");
         assert_eq!(
             Diagnostic::error_without_span("plain").render(Some(&source)),
             "error: plain"
         );
         assert_eq!(
             Diagnostic::warning("careful", Span::new(0, 1)).render(Some(&source)),
-            "warn.au:1:1: warning: careful\n  |\n1 | abc\n  | ^"
+            "warn.aush:1:1: warning: careful\n  |\n1 | abc\n  | ^"
         );
     }
 

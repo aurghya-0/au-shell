@@ -1,4 +1,4 @@
-//! Core library for the `au` shell.
+//! Core library for the `aush` shell.
 
 pub mod cli;
 pub mod diag;
@@ -12,7 +12,7 @@ mod sys;
 use std::ffi::OsString;
 use std::io::{self, IsTerminal};
 
-/// Version of the `au` package.
+/// Version of the `aush` package.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Runs the shell CLI with arguments after the program name.

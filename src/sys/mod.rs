@@ -21,7 +21,7 @@ use rustix::io::{FdFlags, fcntl_setfd, ioctl_fionbio};
     target_os = "macos",
     target_os = "ios"
 )))]
-compile_error!("au-shell currently supports Linux and macOS only");
+compile_error!("aush currently supports Linux and macOS only");
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 unsafe fn errno_location() -> *mut libc::c_int {

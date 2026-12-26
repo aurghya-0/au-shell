@@ -16,7 +16,7 @@ pub(crate) fn run_fallback() -> u8 {
 
     loop {
         if let Err(error) = write_prompt() {
-            eprintln!("au: prompt: {}", io_error_message(&error));
+            eprintln!("aush: prompt: {}", io_error_message(&error));
             return exit::GENERAL;
         }
 
@@ -26,7 +26,7 @@ pub(crate) fn run_fallback() -> u8 {
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => {
-                eprintln!("au: read: {}", io_error_message(&error));
+                eprintln!("aush: read: {}", io_error_message(&error));
                 return exit::GENERAL;
             }
         }
@@ -59,6 +59,6 @@ pub(crate) fn run_fallback() -> u8 {
 
 fn write_prompt() -> io::Result<()> {
     let mut stderr = io::stderr().lock();
-    stderr.write_all(b"au> ")?;
+    stderr.write_all(b"aush> ")?;
     stderr.flush()
 }

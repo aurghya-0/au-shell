@@ -1,4 +1,4 @@
-# au-shell engineering plan
+# aush engineering plan
 
 **Status:** Draft v0.1 · 2026-12-26  
 **Owner:** project maintainer  
@@ -8,7 +8,7 @@
 
 - Target: a Unix terminal shell; Linux is primary, macOS is supported, Windows is out of scope.
 - Implementation: Rust stable (edition 2024), one binary plus a library target.
-- Working name: `au` (changing the binary name later is mechanical).
+- Working name: `aush` (changing the binary name later is mechanical).
 - Product: an interactive shell and scripting runtime. POSIX-shaped, not POSIX-certified, and not a bash/zsh/fish drop-in.
 
 If one of these assumptions changes, revisit scope and packaging; the parser → evaluator → executor architecture should still hold. The assumptions to validate first are listed at the end.
@@ -17,7 +17,7 @@ If one of these assumptions changes, revisit scope and packaging; the parser →
 
 ### v0.1 outcome
 
-`au` is a daily-driver interactive shell on Linux and macOS that can also run its documented scripting subset for dotfiles and small automation.
+`aush` is a daily-driver interactive shell on Linux and macOS that can also run its documented scripting subset for dotfiles and small automation.
 
 Success criteria:
 
@@ -49,17 +49,17 @@ Success criteria:
 
 | Invocation | Behavior |
 | --- | --- |
-| `au` | Interactive when standard input and standard error are TTYs; otherwise reads commands from standard input non-interactively. |
-| `au -c STRING [name [args...]]` | Runs one command string. `$0` is `name` if given, otherwise `au`. |
-| `au FILE [args...]` | Runs a script file. `$0` is `FILE`. Never reads interactive config. |
-| `au -s [args...]` | Reads commands from standard input; `-i` makes it interactive. |
-| `au -i` | Forces interactive semantics for the chosen input. |
-| `au --no-config` | Skips the interactive rc file. |
-| `au --` | Ends option parsing; the next argument is a file or command operand. |
+| `aush` | Interactive when standard input and standard error are TTYs; otherwise reads commands from standard input non-interactively. |
+| `aush -c STRING [name [args...]]` | Runs one command string. `$0` is `name` if given, otherwise `aush`. |
+| `aush FILE [args...]` | Runs a script file. `$0` is `FILE`. Never reads interactive config. |
+| `aush -s [args...]` | Reads commands from standard input; `-i` makes it interactive. |
+| `aush -i` | Forces interactive semantics for the chosen input. |
+| `aush --no-config` | Skips the interactive rc file. |
+| `aush --` | Ends option parsing; the next argument is a file or command operand. |
 
-Interactive shells read `${XDG_CONFIG_HOME:-$HOME/.config}/au/rc.au` once at startup. A missing file is fine. Errors in the rc file are reported; the shell still starts. No global `/etc` profile or login-specific startup file in `v0.1`. Configuration uses the shell language itself, so there is no second config format to specify or validate.
+Interactive shells read `${XDG_CONFIG_HOME:-$HOME/.config}/aush/rc.aush` once at startup. A missing file is fine. Errors in the rc file are reported; the shell still starts. No global `/etc` profile or login-specific startup file in `v0.1`. Configuration uses the shell language itself, so there is no second config format to specify or validate.
 
-History lives at `${XDG_STATE_HOME:-$HOME/.local/state}/au/history`, is created lazily with mode `0600`, and receives accepted interactive commands. `PS1` and `PS2` support a small documented set of deterministic escapes (user, host, cwd, exit status). Prompts do not run command substitution in `v0.1`; a prompt must not be able to hang, spawn processes, or mutate shell state.
+History lives at `${XDG_STATE_HOME:-$HOME/.local/state}/aush/history`, is created lazily with mode `0600`, and receives accepted interactive commands. `PS1` and `PS2` support a small documented set of deterministic escapes (user, host, cwd, exit status). Prompts do not run command substitution in `v0.1`; a prompt must not be able to hang, spawn processes, or mutate shell state.
 
 ### Interactive behavior
 
@@ -186,7 +186,7 @@ No calendar estimates are given. The work is divided into six phases, each with 
 3. **1.3 — Unix process layer.** `src/sys` fork/exec, process groups, `O_CLOEXEC` exec-error reporting, signal self-pipe and wait primitives, and safe temporary-file helper.
 4. **1.4 — Vertical slice and test scaffolding.** Minimal lexer/parser for simple commands and literal arguments, fallback interactive prompt, black-box CLI harness, PTY harness stub, benchmark baseline, and fuzz-target skeleton.
 
-**Exit:** `au -c` runs external commands with correct `0`/`126`/`127`/signal statuses; `au FILE` works; missing and non-executable commands report the right errors; the PTY harness starts the shell, sees a prompt, and runs `exit`; CI and benchmarks are green.
+**Exit:** `aush -c` runs external commands with correct `0`/`126`/`127`/signal statuses; `aush FILE` works; missing and non-executable commands report the right errors; the PTY harness starts the shell, sees a prompt, and runs `exit`; CI and benchmarks are green.
 
 ### Phase 2 — Parser and core execution
 
@@ -254,7 +254,7 @@ Aliases, programmable completion, vi editing mode, `eval`, arrays, `<<<`/`&>`, b
 
 These do not block starting Phase 1; they change scope if the defaults are wrong:
 
-- Working name and binary name: `au`.
+- Working name and binary name: `aush`.
 - Supported OS baselines and release artifact formats for Linux and macOS.
 - Compatibility ambition: POSIX-shaped subset is sufficient, versus a requirement to run existing POSIX/bash scripts unchanged.
 - Whether `set -e` must be in `v0.1`; it is included by default, and is the first scripting feature to re-scope if the surface must shrink.

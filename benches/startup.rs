@@ -8,20 +8,20 @@ fn main() {
     let binary = benchmark_binary();
     if !binary.is_file() {
         eprintln!(
-            "benchmark binary not found at {}; run `cargo build --release --bin au` first",
+            "benchmark binary not found at {}; run `cargo build --release --bin aush` first",
             binary.display()
         );
         std::process::exit(1);
     }
 
-    let iterations = std::env::var("AU_BENCH_ITERS")
+    let iterations = std::env::var("AUSH_BENCH_ITERS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(DEFAULT_ITERATIONS)
         .max(1);
 
     println!(
-        "au benchmark binary: {} (iterations: {iterations})",
+        "aush benchmark binary: {} (iterations: {iterations})",
         binary.display()
     );
     report(
@@ -35,10 +35,10 @@ fn main() {
 }
 
 fn benchmark_binary() -> PathBuf {
-    if let Some(path) = std::env::var_os("AU_BIN") {
+    if let Some(path) = std::env::var_os("AUSH_BIN") {
         return PathBuf::from(path);
     }
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release/au")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release/aush")
 }
 
 fn measure(binary: &Path, args: &[&str], iterations: usize) -> (Duration, Duration, Duration) {
@@ -69,7 +69,7 @@ fn run_once(binary: &Path, args: &[&str]) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .expect("run au benchmark child");
+        .expect("run aush benchmark child");
     if !status.success() {
         eprintln!("benchmark command failed: {args:?}");
         std::process::exit(1);

@@ -46,7 +46,7 @@ impl CommandError {
         }
     }
 
-    /// Message for standard error, without the leading `au: ` prefix.
+    /// Message for standard error, without the leading `aush: ` prefix.
     pub(crate) fn message(&self) -> String {
         match self {
             Self::NotFound { program, searched } => {
@@ -498,7 +498,7 @@ mod tests {
     impl TempDir {
         fn new(label: &str) -> Self {
             let path =
-                std::env::temp_dir().join(format!("au-shell-test-{}-{label}", std::process::id()));
+                std::env::temp_dir().join(format!("aush-test-{}-{label}", std::process::id()));
             let _ = fs::remove_dir_all(&path);
             fs::create_dir_all(&path).unwrap();
             Self(path)
@@ -542,12 +542,12 @@ mod tests {
         fs::create_dir_all(&first).unwrap();
         fs::create_dir_all(&second).unwrap();
 
-        write_mode(&first.join("au-tool"), 0o644, "#!/bin/sh\nexit 0\n");
-        let expected = second.join("au-tool");
+        write_mode(&first.join("aush-tool"), 0o644, "#!/bin/sh\nexit 0\n");
+        let expected = second.join("aush-tool");
         write_mode(&expected, 0o755, "#!/bin/sh\nexit 0\n");
 
         let path = std::env::join_paths([&first, &second]).unwrap();
-        let resolved = resolve_command(OsStr::new("au-tool"), Some(path.as_os_str())).unwrap();
+        let resolved = resolve_command(OsStr::new("aush-tool"), Some(path.as_os_str())).unwrap();
         assert_eq!(resolved, expected);
     }
 
@@ -612,7 +612,7 @@ mod tests {
     #[test]
     fn spawn_reports_missing_and_non_executable_commands() {
         let error = spawn_test(
-            &["/definitely/not/au-shell/missing"],
+            &["/definitely/not/aush/missing"],
             None,
             ProcessGroup::Inherit,
         )
@@ -621,7 +621,7 @@ mod tests {
         assert_eq!(
             error.message(),
             format!(
-                "/definitely/not/au-shell/missing: {}",
+                "/definitely/not/aush/missing: {}",
                 os_error_message(libc::ENOENT)
             )
         );

@@ -1,16 +1,16 @@
 [package]
-name = "au-shell"
+name = "aush"
 version = "0.1.0"
 edition = "2024"
 description = "A Unix shell written in Rust"
 publish = false
 
 [lib]
-name = "au_shell"
+name = "aush"
 path = "src/lib.rs"
 
 [[bin]]
-name = "au"
+name = "aush"
 path = "src/main.rs"
 
 [[bench]]

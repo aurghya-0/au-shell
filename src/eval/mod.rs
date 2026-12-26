@@ -35,7 +35,7 @@ pub(crate) fn run(invocation: Invocation) -> u8 {
             match std::fs::read(&path) {
                 Ok(bytes) => (name, bytes),
                 Err(error) => {
-                    eprintln!("au: {name}: {}", io_error_message(&error));
+                    eprintln!("aush: {name}: {}", io_error_message(&error));
                     return exit::GENERAL;
                 }
             }
@@ -43,7 +43,7 @@ pub(crate) fn run(invocation: Invocation) -> u8 {
         InputSource::Stdin => {
             let mut bytes = Vec::new();
             if let Err(error) = io::stdin().lock().read_to_end(&mut bytes) {
-                eprintln!("au: standard input: {}", io_error_message(&error));
+                eprintln!("aush: standard input: {}", io_error_message(&error));
                 return exit::GENERAL;
             }
             ("<stdin>".to_string(), bytes)
@@ -95,7 +95,7 @@ fn execute_command(command: SimpleCommand, last_status: u8) -> ProgramOutcome {
     let program = match process::resolve_command(&name, path.as_deref()) {
         Ok(program) => program,
         Err(error) => {
-            eprintln!("au: {}", error.message());
+            eprintln!("aush: {}", error.message());
             return ProgramOutcome::Status(error.exit_code());
         }
     };
@@ -107,7 +107,7 @@ fn execute_command(command: SimpleCommand, last_status: u8) -> ProgramOutcome {
     let child = match process::spawn(program.as_os_str(), &argv, None, ProcessGroup::Inherit) {
         Ok(child) => child,
         Err(error) => {
-            eprintln!("au: {}", error.message());
+            eprintln!("aush: {}", error.message());
             return ProgramOutcome::Status(error.exit_code());
         }
     };
@@ -115,7 +115,7 @@ fn execute_command(command: SimpleCommand, last_status: u8) -> ProgramOutcome {
     match child.wait() {
         Ok(status) => ProgramOutcome::Status(process::status_to_exit_code(status)),
         Err(error) => {
-            eprintln!("au: wait: {}", io_error_message(&error));
+            eprintln!("aush: wait: {}", io_error_message(&error));
             ProgramOutcome::Status(exit::GENERAL)
         }
     }
@@ -126,7 +126,7 @@ fn builtin_exit(arguments: &[OsString], last_status: u8) -> ProgramOutcome {
         return ProgramOutcome::Exit(last_status);
     }
     if arguments.len() > 1 {
-        eprintln!("au: exit: too many arguments");
+        eprintln!("aush: exit: too many arguments");
         return ProgramOutcome::Status(exit::GENERAL);
     }
 
@@ -136,7 +136,7 @@ fn builtin_exit(arguments: &[OsString], last_status: u8) -> ProgramOutcome {
     match parsed {
         Some(code) => ProgramOutcome::Exit(exit::truncate(code)),
         None => {
-            eprintln!("au: exit: numeric argument required");
+            eprintln!("aush: exit: numeric argument required");
             ProgramOutcome::Exit(exit::USAGE)
         }
     }

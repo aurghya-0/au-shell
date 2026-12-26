@@ -10,7 +10,7 @@ use common::pty::PtySession;
 fn interactive_prompt_accepts_exit() {
     let sandbox = Sandbox::new("pty");
     let mut session = PtySession::spawn(
-        Path::new(env!("CARGO_BIN_EXE_au")).as_os_str(),
+        Path::new(env!("CARGO_BIN_EXE_aush")).as_os_str(),
         &[],
         &sandbox.env_pairs(),
         sandbox.work_dir(),
@@ -18,7 +18,7 @@ fn interactive_prompt_accepts_exit() {
     .expect("start interactive shell in PTY");
 
     session
-        .wait_for(b"au> ", Duration::from_secs(5))
+        .wait_for(b"aush> ", Duration::from_secs(5))
         .expect("see initial prompt");
     session.write_all(b"exit\n").expect("send exit");
     session
@@ -26,7 +26,7 @@ fn interactive_prompt_accepts_exit() {
         .expect("shell exits");
 
     let transcript = String::from_utf8_lossy(session.transcript()).into_owned();
-    assert!(transcript.contains("au> "));
+    assert!(transcript.contains("aush> "));
     assert!(!transcript.contains("pty child setup or exec failed"));
 
     let outcome = session.wait().expect("reap interactive shell");
