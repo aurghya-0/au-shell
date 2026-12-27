@@ -10,8 +10,12 @@ use crate::sys::fd::write_all as write_fd;
 use crate::sys::io_error_message;
 
 /// Runs a line-oriented interactive loop until `exit` or EOF.
-pub(crate) fn run_fallback(_interactive: bool) -> u8 {
-    let mut shell = Shell::new(true);
+pub(crate) fn run_fallback(
+    _interactive: bool,
+    shell_name: Vec<u8>,
+    positional: Vec<Vec<u8>>,
+) -> u8 {
+    let mut shell = Shell::new(true, shell_name, positional);
     let stdin = io::stdin();
     let mut reader = stdin.lock();
     let mut buffer = Vec::new();

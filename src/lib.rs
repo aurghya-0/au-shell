@@ -7,6 +7,7 @@ pub mod syntax;
 
 mod builtins;
 mod eval;
+mod expand;
 mod interactive;
 mod state;
 mod sys;

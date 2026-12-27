@@ -10,10 +10,11 @@ use crate::builtins::{self, BuiltinOutcome};
 use crate::cli::{InputSource, Invocation};
 use crate::diag::Source;
 use crate::exit;
+use crate::expand::{self, Context};
 use crate::state::{ShellState, Variable};
 use crate::syntax::{
-    self, AndOr, AndOrOp, Assignment, Command, CommandKind, List, ListItem, Pipeline, Program,
-    Redirection, RedirectionKind, SimpleCommand, Word,
+    self, AndOr, AndOrOp, Command, CommandKind, List, ListItem, Pipeline, Program, Redirection,
+    RedirectionKind, SimpleCommand,
 };
 use crate::sys::fd::{self, CLOSE_FD, FdAction};
 use crate::sys::process::{
@@ -40,13 +41,15 @@ impl ProgramOutcome {
 pub(crate) struct Shell {
     pub(crate) state: ShellState,
     job_child: bool,
+    expansion_status: Option<u8>,
 }
 
 impl Shell {
-    pub(crate) fn new(interactive: bool) -> Self {
+    pub(crate) fn new(interactive: bool, shell_name: Vec<u8>, positional: Vec<Vec<u8>>) -> Self {
         Self {
-            state: ShellState::new(interactive),
+            state: ShellState::new(interactive, shell_name, positional),
             job_child: false,
+            expansion_status: None,
         }
     }
 
@@ -67,6 +70,59 @@ impl Shell {
 
     pub(crate) fn current_status(&self) -> u8 {
         self.state.last_status
+    }
+
+    fn capture_command_substitution(&mut self, program: &Program) -> Result<Vec<u8>, String> {
+        let (read_end, write_end) = create_pipe(true, false)
+            .map_err(|error| format!("command substitution pipe: {}", io_error_message(&error)))?;
+        let read_raw = read_end.as_raw_fd();
+        let write_raw = write_end.as_raw_fd();
+        match process::fork_process() {
+            Ok(ForkOutcome::Child) => {
+                self.job_child = true;
+                self.state.background.clear();
+                if let Err(error) = fd::apply_action(FdAction {
+                    src: write_raw,
+                    dst: libc::STDOUT_FILENO,
+                }) {
+                    eprintln!("aush: command substitution: {}", io_error_message(&error));
+                    process::exit_process(exit::GENERAL);
+                }
+                fd::close_raw(read_raw);
+                fd::close_raw(write_raw);
+                let initial = self.current_status();
+                let outcome = self.execute_program(program, initial);
+                process::exit_process(outcome.status());
+            }
+            Ok(ForkOutcome::Parent(pid)) => {
+                drop(write_end);
+                let mut output = Vec::new();
+                let mut buffer = [0u8; 8192];
+                loop {
+                    match rustix::io::read(&read_end, &mut buffer) {
+                        Ok(0) => break,
+                        Ok(count) => output.extend_from_slice(&buffer[..count]),
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(error) => {
+                            return Err(format!(
+                                "read command substitution: {}",
+                                io_error_message(&error.into())
+                            ));
+                        }
+                    }
+                }
+                drop(read_end);
+                let status = wait_for_pid(pid)
+                    .map_err(|error| format!("wait: {}", io_error_message(&error)))?;
+                let code = status_to_exit_code(status);
+                self.expansion_status = Some(code);
+                while output.last() == Some(&b'\n') {
+                    output.pop();
+                }
+                Ok(output)
+            }
+            Err(error) => Err(format!("fork: {}", io_error_message(&error))),
+        }
     }
 
     fn execute_list(&mut self, list: &List, program: &Program) -> ProgramOutcome {
@@ -163,7 +219,7 @@ impl Shell {
                 self.execute_simple(simple, &command.redirections, program)
             }
             CommandKind::Group(list) => {
-                let result = apply_redirections_temporary(&command.redirections, program);
+                let result = apply_redirections_temporary(self, &command.redirections, program);
                 let _applied = match result {
                     Ok(applied) => applied,
                     Err(message) => {
@@ -192,7 +248,7 @@ impl Shell {
                 return ProgramOutcome::Status(exit::GENERAL);
             }
         };
-        let prepared = match prepare_redirections(redirections, program, &targets) {
+        let prepared = match prepare_redirections(self, redirections, program, &targets) {
             Ok(prepared) => prepared,
             Err(message) => {
                 eprintln!("aush: {message}");
@@ -235,94 +291,90 @@ impl Shell {
         redirections: &[Redirection],
         program: &Program,
     ) -> ProgramOutcome {
-        let name_and_args = simple_name_and_args(simple);
-        let external = match &name_and_args {
-            Some((name, args)) if !builtins::is_builtin(name) => Some((name.clone(), args.clone())),
-            _ => None,
-        };
+        self.expansion_status = None;
 
-        if let Some((name, args)) = external {
-            let targets = match redirection_target_fds(redirections) {
-                Ok(targets) => targets,
+        let mut overrides = Vec::with_capacity(simple.assignments.len());
+        let mut saved_assignments = Vec::with_capacity(simple.assignments.len());
+        for assignment in &simple.assignments {
+            saved_assignments.push((
+                assignment.name.clone(),
+                self.state.snapshot(&assignment.name),
+            ));
+            let value = match expand::expand_assignment_word(self, &assignment.value) {
+                Ok(value) => value,
                 Err(message) => {
                     eprintln!("aush: {message}");
-                    return ProgramOutcome::Status(exit::GENERAL);
-                }
-            };
-            let prepared = match prepare_redirections(redirections, program, &targets) {
-                Ok(prepared) => prepared,
-                Err(message) => {
-                    eprintln!("aush: {message}");
-                    return ProgramOutcome::Status(exit::GENERAL);
-                }
-            };
-            let overrides = assignment_overrides(&simple.assignments);
-            let plan = match self.plan_external(&name, &args, &overrides) {
-                Ok(plan) => plan,
-                Err(error) => {
-                    eprintln!("aush: {}", error.message());
-                    drop(prepared);
-                    return ProgramOutcome::Status(error.exit_code());
-                }
-            };
-            let result = process::spawn_with_redirections(
-                plan.program.as_os_str(),
-                &plan.argv,
-                Some(&plan.env),
-                ProcessGroup::Inherit,
-                &prepared.actions,
-            );
-            drop(prepared);
-            return match result {
-                Ok(child) => match child.wait() {
-                    Ok(status) => ProgramOutcome::Status(status_to_exit_code(status)),
-                    Err(error) => {
-                        eprintln!("aush: wait: {}", io_error_message(&error));
-                        ProgramOutcome::Status(exit::GENERAL)
+                    for (name, snapshot) in saved_assignments.into_iter().rev() {
+                        self.state.restore(name, snapshot);
                     }
-                },
-                Err(error) => {
-                    eprintln!("aush: {}", error.message());
-                    ProgramOutcome::Status(error.exit_code())
+                    return ProgramOutcome::Status(exit::GENERAL);
                 }
             };
+            self.state.assign(&assignment.name, value.clone());
+            overrides.push((assignment.name.clone(), value));
+        }
+        for (name, snapshot) in saved_assignments.into_iter().rev() {
+            self.state.restore(name, snapshot);
         }
 
-        let is_exec = name_and_args
-            .as_ref()
-            .is_some_and(|(name, _)| name.as_slice() == b"exec");
-        if is_exec {
-            if let Err(message) = apply_redirections_permanently(redirections, program) {
+        let mut words = Vec::new();
+        for word in &simple.words {
+            match expand::expand_command_word(self, word) {
+                Ok(mut fields) => words.append(&mut fields),
+                Err(message) => {
+                    eprintln!("aush: {message}");
+                    return ProgramOutcome::Status(exit::GENERAL);
+                }
+            }
+        }
+
+        let Some((name, args)) = words.split_first() else {
+            let applied = match apply_redirections_temporary(self, redirections, program) {
+                Ok(applied) => applied,
+                Err(message) => {
+                    eprintln!("aush: {message}");
+                    return ProgramOutcome::Status(exit::GENERAL);
+                }
+            };
+            for (name, value) in overrides {
+                self.state.assign(&name, value);
+            }
+            drop(applied);
+            return ProgramOutcome::Status(self.expansion_status.unwrap_or(exit::SUCCESS));
+        };
+
+        let name = name.clone();
+        let args = args.to_vec();
+        let applied = if name == b"exec" {
+            if let Err(message) = apply_redirections_permanently(self, redirections, program) {
                 eprintln!("aush: {message}");
                 return ProgramOutcome::Status(exit::GENERAL);
             }
-            return self.execute_simple_body(simple, program);
-        }
-
-        let applied = match apply_redirections_temporary(redirections, program) {
-            Ok(applied) => applied,
-            Err(message) => {
-                eprintln!("aush: {message}");
-                return ProgramOutcome::Status(exit::GENERAL);
+            None
+        } else {
+            match apply_redirections_temporary(self, redirections, program) {
+                Ok(applied) => Some(applied),
+                Err(message) => {
+                    eprintln!("aush: {message}");
+                    return ProgramOutcome::Status(exit::GENERAL);
+                }
             }
         };
-        let outcome = self.execute_simple_body(simple, program);
+
+        let outcome = self.execute_direct(&name, &args, &overrides, program);
         drop(applied);
         outcome
     }
 
-    fn execute_simple_body(&mut self, simple: &SimpleCommand, program: &Program) -> ProgramOutcome {
-        let Some((name, args)) = simple_name_and_args(simple) else {
-            for assignment in &simple.assignments {
-                self.state
-                    .assign(&assignment.name, assignment.value.literal_bytes());
-            }
-            return ProgramOutcome::Status(exit::SUCCESS);
-        };
-
-        let overrides = assignment_overrides(&simple.assignments);
-        if !builtins::is_builtin(&name) {
-            let plan = match self.plan_external(&name, &args, &overrides) {
+    fn execute_direct(
+        &mut self,
+        name: &[u8],
+        args: &[Vec<u8>],
+        overrides: &[(Vec<u8>, Vec<u8>)],
+        program: &Program,
+    ) -> ProgramOutcome {
+        if !builtins::is_builtin(name) {
+            let plan = match self.plan_external(name, args, overrides) {
                 Ok(plan) => plan,
                 Err(error) => {
                     eprintln!("aush: {}", error.message());
@@ -350,8 +402,8 @@ impl Shell {
             };
         }
 
-        let saved = self.apply_temporary_state(&overrides);
-        let outcome = self.dispatch_builtin(&name, &args, program);
+        let saved = self.apply_temporary_state(overrides);
+        let outcome = self.dispatch_builtin(name, args, program);
         self.restore_state(saved);
         outcome
     }
@@ -494,17 +546,8 @@ impl Shell {
             return ProgramOutcome::Status(exit::SUCCESS);
         }
         let name = args[index].clone();
-        let rest = &args[index + 1..];
-        let mut words = Vec::with_capacity(rest.len() + 1);
-        words.push(Word::from_literal(name));
-        for arg in rest {
-            words.push(Word::from_literal(arg.clone()));
-        }
-        let simple = SimpleCommand {
-            assignments: Vec::new(),
-            words,
-        };
-        self.execute_simple_body(&simple, program)
+        let rest = args[index + 1..].to_vec();
+        self.execute_direct(&name, &rest, &[], program)
     }
 
     fn run_type_builtin(&mut self, args: &[Vec<u8>]) -> u8 {
@@ -589,24 +632,6 @@ impl Shell {
 
     fn execute_multi_pipeline(&mut self, pipeline: &Pipeline, program: &Program) -> ProgramOutcome {
         let count = pipeline.commands.len();
-        let mut prepared = Vec::with_capacity(count);
-        for command in &pipeline.commands {
-            let targets = match redirection_target_fds(&command.redirections) {
-                Ok(targets) => targets,
-                Err(message) => {
-                    eprintln!("aush: {message}");
-                    return ProgramOutcome::Status(exit::GENERAL);
-                }
-            };
-            match prepare_redirections(&command.redirections, program, &targets) {
-                Ok(redirections) => prepared.push(redirections),
-                Err(message) => {
-                    eprintln!("aush: {message}");
-                    return ProgramOutcome::Status(exit::GENERAL);
-                }
-            }
-        }
-
         let mut pipes = Vec::with_capacity(count - 1);
         for _ in 0..count - 1 {
             match create_pipe(true, false) {
@@ -622,9 +647,6 @@ impl Shell {
         for (read_end, write_end) in &pipes {
             all_temporary.push(read_end.as_raw_fd());
             all_temporary.push(write_end.as_raw_fd());
-        }
-        for prepared_redirection in &prepared {
-            all_temporary.extend(prepared_redirection.source_fds());
         }
 
         let mut pids: Vec<Option<Pid>> = vec![None; count];
@@ -645,7 +667,6 @@ impl Shell {
                     dst: 1,
                 });
             }
-            actions.extend_from_slice(&prepared[index].actions);
 
             let group = if self.job_child {
                 ProcessGroup::Inherit
@@ -656,79 +677,37 @@ impl Shell {
             };
 
             let command = &pipeline.commands[index];
-            let external = match &command.kind {
-                CommandKind::Simple(simple) => {
-                    simple_name_and_args(simple).filter(|(name, _)| !builtins::is_builtin(name))
-                }
-                _ => None,
-            };
-
-            if let Some((name, args)) = external {
-                let simple = match &command.kind {
-                    CommandKind::Simple(simple) => simple,
-                    _ => unreachable!("external stage is simple"),
-                };
-                let overrides = assignment_overrides(&simple.assignments);
-                let plan = match self.plan_external(&name, &args, &overrides) {
-                    Ok(plan) => plan,
-                    Err(error) => {
-                        eprintln!("aush: {}", error.message());
-                        statuses[index] = error.exit_code();
-                        continue;
-                    }
-                };
-                match process::spawn_with_redirections(
-                    plan.program.as_os_str(),
-                    &plan.argv,
-                    Some(&plan.env),
-                    group,
-                    &actions,
-                ) {
-                    Ok(child) => {
-                        let pid = child.pid();
-                        pids[index] = Some(pid);
-                        if matches!(group, ProcessGroup::New) {
-                            leader = Some(pid);
-                        }
-                    }
-                    Err(error) => {
-                        eprintln!("aush: {}", error.message());
-                        statuses[index] = error.exit_code();
+            match process::fork_process() {
+                Ok(ForkOutcome::Parent(pid)) => {
+                    let _ = process::parent_set_process_group(pid, group);
+                    pids[index] = Some(pid);
+                    if matches!(group, ProcessGroup::New) {
+                        leader = Some(pid);
                     }
                 }
-            } else {
-                match process::fork_process() {
-                    Ok(ForkOutcome::Parent(pid)) => {
-                        let _ = process::parent_set_process_group(pid, group);
-                        pids[index] = Some(pid);
-                        if matches!(group, ProcessGroup::New) {
-                            leader = Some(pid);
-                        }
+                Ok(ForkOutcome::Child) => {
+                    self.job_child = true;
+                    self.state.background.clear();
+                    if let Err(error) = process::child_set_process_group(group) {
+                        eprintln!("aush: set process group: {}", io_error_message(&error));
+                        process::exit_process(exit::GENERAL);
                     }
-                    Ok(ForkOutcome::Child) => {
-                        self.state.background.clear();
-                        if let Err(error) = process::child_set_process_group(group) {
-                            eprintln!("aush: set process group: {}", io_error_message(&error));
-                            process::exit_process(exit::GENERAL);
-                        }
-                        if let Err(message) = apply_actions_in_child(&actions) {
-                            eprintln!("aush: {message}");
-                            process::exit_process(exit::GENERAL);
-                        }
-                        close_temporary_fds(&all_temporary, &actions);
-                        let outcome = self.execute_stage_command(command, program);
-                        process::exit_process(outcome.status());
+                    if let Err(message) = apply_actions_in_child(&actions) {
+                        eprintln!("aush: {message}");
+                        process::exit_process(exit::GENERAL);
                     }
-                    Err(error) => {
-                        eprintln!("aush: fork: {}", io_error_message(&error));
-                        statuses[index] = exit::GENERAL;
-                    }
+                    close_temporary_fds(&all_temporary, &actions);
+                    let outcome = self.execute_command(command, program);
+                    process::exit_process(outcome.status());
+                }
+                Err(error) => {
+                    eprintln!("aush: fork: {}", io_error_message(&error));
+                    statuses[index] = exit::GENERAL;
                 }
             }
         }
 
         drop(pipes);
-        drop(prepared);
 
         for index in 0..count {
             if let Some(pid) = pids[index] {
@@ -744,14 +723,43 @@ impl Shell {
 
         ProgramOutcome::Status(statuses[count - 1])
     }
+}
 
-    fn execute_stage_command(&mut self, command: &Command, program: &Program) -> ProgramOutcome {
-        match &command.kind {
-            CommandKind::Simple(simple) => self.execute_simple_body(simple, program),
-            CommandKind::Group(list) | CommandKind::Subshell(list) => {
-                self.execute_list(list, program)
-            }
-        }
+impl Context for Shell {
+    fn variable(&self, name: &[u8]) -> Option<Vec<u8>> {
+        self.state.get(name).map(<[u8]>::to_vec)
+    }
+
+    fn assign_variable(&mut self, name: &[u8], value: Vec<u8>) {
+        self.state.assign(name, value);
+    }
+
+    fn positional(&self) -> Vec<Vec<u8>> {
+        self.state.positional().to_vec()
+    }
+
+    fn shell_name(&self) -> Vec<u8> {
+        self.state.shell_name().to_vec()
+    }
+
+    fn last_status(&self) -> u8 {
+        self.state.last_status
+    }
+
+    fn process_id(&self) -> u32 {
+        std::process::id()
+    }
+
+    fn last_bg_pid(&self) -> Option<u32> {
+        self.state.last_bg_pid.map(|pid| pid.as_raw_pid() as u32)
+    }
+
+    fn ifs(&self) -> Option<Vec<u8>> {
+        self.state.get(b"IFS").map(<[u8]>::to_vec)
+    }
+
+    fn command_substitute(&mut self, program: &Program) -> Result<Vec<u8>, String> {
+        self.capture_command_substitution(program)
     }
 }
 
@@ -825,29 +833,6 @@ impl Drop for AppliedRedirections {
     }
 }
 
-fn simple_name_and_args(simple: &SimpleCommand) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
-    let (first, rest) = simple.words.split_first()?;
-    let name = first.literal_bytes();
-    let args = rest.iter().map(Word::literal_bytes).collect();
-    Some((name, args))
-}
-
-fn assignment_overrides(assignments: &[Assignment]) -> Vec<(Vec<u8>, Vec<u8>)> {
-    let mut overrides: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-    for assignment in assignments {
-        let value = assignment.value.literal_bytes();
-        if let Some((_, existing)) = overrides
-            .iter_mut()
-            .find(|(name, _)| name == &assignment.name)
-        {
-            *existing = value;
-        } else {
-            overrides.push((assignment.name.clone(), value));
-        }
-    }
-    overrides
-}
-
 fn redirection_destination(redirection: &Redirection) -> Result<RawFd, String> {
     let default = match &redirection.kind {
         RedirectionKind::Input(_)
@@ -882,6 +867,7 @@ fn reserve_for(targets: &[RawFd]) -> RawFd {
 }
 
 fn prepare_redirections(
+    shell: &mut Shell,
     redirections: &[Redirection],
     program: &Program,
     targets: &[RawFd],
@@ -894,7 +880,7 @@ fn prepare_redirections(
         let destination = redirection_destination(redirection)?;
         match &redirection.kind {
             RedirectionKind::Input(word) => {
-                let path_bytes = word.literal_bytes();
+                let path_bytes = expand::expand_redirection_word(shell, word)?;
                 let file = fd::open_input(OsStr::from_bytes(&path_bytes)).map_err(|error| {
                     format!(
                         "{}: {}",
@@ -912,7 +898,7 @@ fn prepare_redirections(
                 owned.push(descriptor);
             }
             RedirectionKind::Output(word) | RedirectionKind::Clobber(word) => {
-                let path_bytes = word.literal_bytes();
+                let path_bytes = expand::expand_redirection_word(shell, word)?;
                 let file =
                     fd::open_output(OsStr::from_bytes(&path_bytes), false).map_err(|error| {
                         format!(
@@ -931,7 +917,7 @@ fn prepare_redirections(
                 owned.push(descriptor);
             }
             RedirectionKind::Append(word) => {
-                let path_bytes = word.literal_bytes();
+                let path_bytes = expand::expand_redirection_word(shell, word)?;
                 let file =
                     fd::open_output(OsStr::from_bytes(&path_bytes), true).map_err(|error| {
                         format!(
@@ -950,7 +936,7 @@ fn prepare_redirections(
                 owned.push(descriptor);
             }
             RedirectionKind::ReadWrite(word) => {
-                let path_bytes = word.literal_bytes();
+                let path_bytes = expand::expand_redirection_word(shell, word)?;
                 let file =
                     fd::open_read_write(OsStr::from_bytes(&path_bytes)).map_err(|error| {
                         format!(
@@ -969,7 +955,7 @@ fn prepare_redirections(
                 owned.push(descriptor);
             }
             RedirectionKind::DupInput(word) | RedirectionKind::DupOutput(word) => {
-                let bytes = word.literal_bytes();
+                let bytes = expand::expand_redirection_word(shell, word)?;
                 if bytes == b"-" {
                     actions.push(FdAction {
                         src: CLOSE_FD,
@@ -992,8 +978,19 @@ fn prepare_redirections(
                     });
                 }
             }
-            RedirectionKind::HereDoc { body_index, .. } => {
-                let body = program.heredoc_body(*body_index);
+            RedirectionKind::HereDoc {
+                body_index, quoted, ..
+            } => {
+                let expanded_body;
+                let body: &[u8] = if *quoted {
+                    program.heredoc_body(*body_index)
+                } else {
+                    let word = program
+                        .heredoc_word(*body_index)
+                        .ok_or_else(|| "here-document: missing parsed expansion".to_string())?;
+                    expanded_body = expand::expand_heredoc_word(shell, word)?;
+                    &expanded_body
+                };
                 let mut file = temp::anonymous_temp_file()
                     .map_err(|error| format!("here-document: {}", io_error_message(&error)))?;
                 file.write_all(body)
@@ -1015,6 +1012,7 @@ fn prepare_redirections(
 }
 
 fn apply_redirections_temporary(
+    shell: &mut Shell,
     redirections: &[Redirection],
     program: &Program,
 ) -> Result<AppliedRedirections, String> {
@@ -1022,7 +1020,7 @@ fn apply_redirections_temporary(
     let reserve = reserve_for(&targets);
     let mut saved = SavedFds::save(&targets, reserve)
         .map_err(|error| format!("save descriptors: {}", io_error_message(&error)))?;
-    let prepared = prepare_redirections(redirections, program, &targets)?;
+    let prepared = prepare_redirections(shell, redirections, program, &targets)?;
     for action in &prepared.actions {
         if let Err(error) = fd::apply_action(*action) {
             saved.restore();
@@ -1038,11 +1036,12 @@ fn apply_redirections_temporary(
 }
 
 fn apply_redirections_permanently(
+    shell: &mut Shell,
     redirections: &[Redirection],
     program: &Program,
 ) -> Result<(), String> {
     let targets = redirection_target_fds(redirections)?;
-    let prepared = prepare_redirections(redirections, program, &targets)?;
+    let prepared = prepare_redirections(shell, redirections, program, &targets)?;
     for action in &prepared.actions {
         if let Err(error) = fd::apply_action(*action) {
             return Err(format!("{}: {}", action.dst, io_error_message(&error)));
@@ -1075,14 +1074,20 @@ fn close_temporary_fds(temporary: &[RawFd], actions: &[FdAction]) {
 /// Runs one CLI invocation and returns the shell exit status.
 pub(crate) fn run(invocation: Invocation) -> u8 {
     let Invocation {
-        input, interactive, ..
+        input,
+        interactive,
+        shell_name,
+        positional,
+        ..
     } = invocation;
+    let shell_name = shell_name.into_vec();
+    let positional: Vec<Vec<u8>> = positional.into_iter().map(|arg| arg.into_vec()).collect();
 
     if interactive && matches!(input, InputSource::Stdin) {
-        return crate::interactive::run_fallback(interactive);
+        return crate::interactive::run_fallback(interactive, shell_name, positional);
     }
 
-    let mut shell = Shell::new(interactive);
+    let mut shell = Shell::new(interactive, shell_name, positional);
     match input {
         InputSource::Command(command) => run_command_string(&mut shell, command.into_vec()),
         InputSource::File(path) => {

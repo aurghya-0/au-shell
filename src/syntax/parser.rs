@@ -1,10 +1,10 @@
 //! Recursive-descent parser for the Phase 2 shell grammar.
 
 use crate::diag::{Diagnostic, Span};
-use crate::syntax::lexer::{LexFailure, Lexer, RedirOpKind, Token, TokenKind};
+use crate::syntax::lexer::{LexFailure, Lexer, RedirOpKind, Token, TokenKind, parse_heredoc_word};
 use crate::syntax::{
-    AndOr, AndOrOp, Assignment, Command, CommandKind, List, ListItem, Pipeline, Program,
-    Redirection, RedirectionKind, Segment, SimpleCommand, Word,
+    AndOr, AndOrOp, Assignment, Command, CommandKind, Heredoc, List, ListItem, Pipeline, Program,
+    Redirection, RedirectionKind, SimpleCommand, Word, WordPart,
 };
 
 pub(super) const MAX_NESTING: usize = 64;
@@ -19,12 +19,20 @@ pub enum ParseResult {
 
 /// Parses one input buffer.
 pub fn parse(bytes: &[u8]) -> ParseResult {
-    let mut parser = Parser::new(bytes);
+    parse_with_depth(bytes, 0)
+}
+
+fn parse_with_depth(bytes: &[u8], substitution_depth: usize) -> ParseResult {
+    let mut parser = Parser::new(bytes, substitution_depth);
     match parser.parse_program() {
         Ok(program) => ParseResult::Complete(program),
         Err(ParseFailure::Incomplete(diagnostic)) => ParseResult::Incomplete(diagnostic),
         Err(ParseFailure::Error(diagnostic)) => ParseResult::Error(diagnostic),
     }
+}
+
+pub(super) fn parse_substitution(bytes: &[u8], substitution_depth: usize) -> ParseResult {
+    parse_with_depth(bytes, substitution_depth)
 }
 
 /// Parses one input buffer, treating incomplete input as an error.
@@ -60,6 +68,7 @@ enum Context {
 struct PendingHeredoc {
     body_index: usize,
     delimiter: Vec<u8>,
+    quoted: bool,
     strip_tabs: bool,
     span: Span,
 }
@@ -69,13 +78,13 @@ struct Parser<'a> {
     bytes_len: usize,
     lookahead: Option<Token>,
     pending_heredocs: Vec<PendingHeredoc>,
-    heredocs: Vec<Vec<u8>>,
+    heredocs: Vec<Heredoc>,
 }
 
 impl<'a> Parser<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
+    fn new(bytes: &'a [u8], substitution_depth: usize) -> Self {
         Self {
-            lexer: Lexer::new(bytes),
+            lexer: Lexer::new_with_depth(bytes, substitution_depth),
             bytes_len: bytes.len(),
             lookahead: None,
             pending_heredocs: Vec::new(),
@@ -150,8 +159,13 @@ impl<'a> Parser<'a> {
                 .lexer
                 .read_heredoc(&spec.delimiter, spec.strip_tabs, spec.span)
                 .map_err(ParseFailure::from_lex)?;
+            let word = if spec.quoted {
+                None
+            } else {
+                Some(parse_heredoc_word(&body).map_err(ParseFailure::from_lex)?)
+            };
             if let Some(slot) = self.heredocs.get_mut(spec.body_index) {
-                *slot = body;
+                *slot = Heredoc { raw: body, word };
             }
         }
         Ok(())
@@ -469,10 +483,14 @@ impl<'a> Parser<'a> {
                 let delimiter = word.literal_bytes();
                 let quoted = word.is_quoted();
                 let body_index = self.heredocs.len();
-                self.heredocs.push(Vec::new());
+                self.heredocs.push(Heredoc {
+                    raw: Vec::new(),
+                    word: None,
+                });
                 self.pending_heredocs.push(PendingHeredoc {
                     body_index,
                     delimiter: delimiter.clone(),
+                    quoted,
                     strip_tabs,
                     span: operator.span,
                 });
@@ -526,72 +544,84 @@ impl TokenKind {
 }
 
 fn plain_word_candidate(word: &Word) -> Option<Vec<u8>> {
-    if word.is_quoted() {
+    if !word.is_plain_word() {
+        return None;
+    }
+    let bytes = word.literal_bytes();
+    if bytes.is_empty() || bytes.len() > 16 {
         None
     } else {
-        let bytes = word.literal_bytes();
-        if bytes.is_empty() || bytes.len() > 16 {
-            None
-        } else {
-            Some(bytes)
-        }
+        Some(bytes)
     }
 }
 
 fn split_assignment(word: Word) -> Result<Assignment, Word> {
-    let mut equals = None;
-    for (segment_index, segment) in word.segments.iter().enumerate() {
-        if !segment.quoted
-            && let Some(byte_index) = segment.bytes.iter().position(|&byte| byte == b'=')
-        {
-            equals = Some((segment_index, byte_index));
-            break;
-        }
-    }
-    let Some((segment_index, byte_index)) = equals else {
+    let Some((part_index, byte_index)) = find_assignment_equals(&word) else {
         return Err(word);
     };
 
     let mut name = Vec::new();
-    for (index, segment) in word.segments.iter().enumerate() {
-        if index < segment_index {
-            if segment.quoted {
-                return Err(word);
+    for (index, part) in word.parts.iter().enumerate() {
+        match part {
+            WordPart::Literal { bytes, quoted } if index < part_index => {
+                if *quoted {
+                    return Err(word);
+                }
+                name.extend_from_slice(bytes);
             }
-            name.extend_from_slice(&segment.bytes);
-        } else if index == segment_index {
-            name.extend_from_slice(&segment.bytes[..byte_index]);
-            break;
+            WordPart::Literal { bytes, quoted } if index == part_index => {
+                if *quoted {
+                    return Err(word);
+                }
+                name.extend_from_slice(&bytes[..byte_index]);
+                break;
+            }
+            _ => return Err(word),
         }
     }
     if !is_valid_name(&name) {
         return Err(word);
     }
 
-    let mut value_segments = Vec::new();
-    for (index, segment) in word.segments.into_iter().enumerate() {
-        if index < segment_index {
+    let mut value_parts = Vec::new();
+    for (index, part) in word.parts.into_iter().enumerate() {
+        if index < part_index {
             continue;
         }
-        if index == segment_index {
-            let remainder = segment.bytes[byte_index + 1..].to_vec();
-            if !remainder.is_empty() {
-                value_segments.push(Segment {
-                    bytes: remainder,
-                    quoted: false,
-                });
+        if index == part_index {
+            if let WordPart::Literal { bytes, quoted } = part {
+                let remainder = bytes[byte_index + 1..].to_vec();
+                if !remainder.is_empty() {
+                    value_parts.push(WordPart::Literal {
+                        bytes: remainder,
+                        quoted,
+                    });
+                }
             }
         } else {
-            value_segments.push(segment);
+            value_parts.push(part);
         }
     }
 
     Ok(Assignment {
         name,
-        value: Word {
-            segments: value_segments,
-        },
+        value: Word { parts: value_parts },
     })
+}
+
+fn find_assignment_equals(word: &Word) -> Option<(usize, usize)> {
+    for (part_index, part) in word.parts.iter().enumerate() {
+        let WordPart::Literal { bytes, quoted } = part else {
+            return None;
+        };
+        if *quoted {
+            return None;
+        }
+        if let Some(byte_index) = bytes.iter().position(|&byte| byte == b'=') {
+            return Some((part_index, byte_index));
+        }
+    }
+    None
 }
 
 pub(crate) fn is_valid_name(name: &[u8]) -> bool {

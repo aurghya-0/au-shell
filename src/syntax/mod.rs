@@ -10,12 +10,28 @@ pub use parser::{ParseResult, parse, parse_program};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program {
     pub(crate) list: List,
-    pub(crate) heredocs: Vec<Vec<u8>>,
+    pub(crate) heredocs: Vec<Heredoc>,
+}
+
+/// One here-document body; unquoted delimiters also carry the expansion AST
+/// parsed at program parse time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Heredoc {
+    pub(crate) raw: Vec<u8>,
+    pub(crate) word: Option<Word>,
 }
 
 impl Program {
     pub(crate) fn heredoc_body(&self, index: usize) -> &[u8] {
-        self.heredocs.get(index).map_or(&[], Vec::as_slice)
+        self.heredocs
+            .get(index)
+            .map_or(&[], |heredoc| heredoc.raw.as_slice())
+    }
+
+    pub(crate) fn heredoc_word(&self, index: usize) -> Option<&Word> {
+        self.heredocs
+            .get(index)
+            .and_then(|heredoc| heredoc.word.as_ref())
     }
 }
 
@@ -82,78 +98,128 @@ pub struct Assignment {
     pub(crate) value: Word,
 }
 
-/// A shell word made of quoted and unquoted byte segments.
+/// A shell word made of quoted literals and expansion parts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Word {
-    pub(crate) segments: Vec<Segment>,
+    pub(crate) parts: Vec<WordPart>,
 }
 
 impl Word {
-    pub(crate) fn from_literal(bytes: Vec<u8>) -> Self {
-        if bytes.is_empty() {
-            Self {
-                segments: Vec::new(),
-            }
-        } else {
-            Self {
-                segments: vec![Segment {
-                    bytes,
-                    quoted: false,
-                }],
-            }
-        }
-    }
-
-    /// Flattens the word to its literal bytes after quote removal.
+    /// Flattens literal portions of the word after quote removal.
     pub fn bytes(&self) -> Vec<u8> {
         self.literal_bytes()
     }
 
     pub(crate) fn literal_bytes(&self) -> Vec<u8> {
         let length = self
-            .segments
+            .parts
             .iter()
-            .map(|segment| segment.bytes.len())
+            .filter_map(|part| match part {
+                WordPart::Literal { bytes, .. } => Some(bytes.len()),
+                _ => None,
+            })
             .sum();
         let mut bytes = Vec::with_capacity(length);
-        for segment in &self.segments {
-            bytes.extend_from_slice(&segment.bytes);
+        for part in &self.parts {
+            if let WordPart::Literal { bytes: literal, .. } = part {
+                bytes.extend_from_slice(literal);
+            }
         }
         bytes
     }
 
     pub(crate) fn is_quoted(&self) -> bool {
-        self.segments.iter().any(|segment| segment.quoted)
+        self.parts.iter().any(WordPart::quoted)
     }
 
     pub(crate) fn is_plain(&self, expected: &[u8]) -> bool {
-        if self.segments.iter().any(|segment| segment.quoted) {
-            return false;
-        }
-        let total: usize = self
-            .segments
-            .iter()
-            .map(|segment| segment.bytes.len())
-            .sum();
-        if total != expected.len() {
-            return false;
-        }
         let mut offset = 0;
-        for segment in &self.segments {
-            if segment.bytes != expected[offset..offset + segment.bytes.len()] {
+        for part in &self.parts {
+            let WordPart::Literal { bytes, quoted } = part else {
+                return false;
+            };
+            if *quoted {
                 return false;
             }
-            offset += segment.bytes.len();
+            if !expected
+                .get(offset..offset + bytes.len())
+                .is_some_and(|slice| slice == bytes.as_slice())
+            {
+                return false;
+            }
+            offset += bytes.len();
         }
-        true
+        offset == expected.len()
+    }
+
+    pub(crate) fn is_plain_word(&self) -> bool {
+        self.parts.iter().all(|part| match part {
+            WordPart::Literal { quoted, .. } => !quoted,
+            _ => false,
+        })
     }
 }
 
-/// One quote-preserving piece of a word.
+/// One piece of a shell word, preserving quotedness across expansions.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Segment {
-    pub(crate) bytes: Vec<u8>,
-    pub(crate) quoted: bool,
+pub(crate) enum WordPart {
+    Literal {
+        bytes: Vec<u8>,
+        quoted: bool,
+    },
+    Parameter {
+        expansion: ParameterExpansion,
+        quoted: bool,
+    },
+    CommandSubstitution {
+        program: Box<Program>,
+        quoted: bool,
+    },
+    Arithmetic {
+        parts: Vec<WordPart>,
+        quoted: bool,
+    },
+}
+
+impl WordPart {
+    pub(crate) fn quoted(&self) -> bool {
+        match self {
+            Self::Literal { quoted, .. }
+            | Self::Parameter { quoted, .. }
+            | Self::CommandSubstitution { quoted, .. }
+            | Self::Arithmetic { quoted, .. } => *quoted,
+        }
+    }
+}
+
+/// A parameter expansion including an optional word operator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParameterExpansion {
+    pub(crate) parameter: Parameter,
+    pub(crate) length: bool,
+    pub(crate) operator: Option<ParameterOperator>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Parameter {
+    Name(Vec<u8>),
+    Positional(usize),
+    Status,
+    ProcessId,
+    Count,
+    At,
+    Star,
+    Bang,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ParameterOperator {
+    Default { colon: bool, word: Word },
+    Assign { colon: bool, word: Word },
+    Error { colon: bool, word: Word },
+    Alternate { colon: bool, word: Word },
+    TrimPrefix { longest: bool, pattern: Word },
+    TrimSuffix { longest: bool, pattern: Word },
 }
 
 /// An ordered redirection attached to a command.
@@ -445,5 +511,144 @@ mod tests {
         source.extend(std::iter::repeat_n(b')', parser::MAX_NESTING + 1));
         let error = parse_error(&source);
         assert_eq!(error.message(), "maximum nesting depth exceeded");
+    }
+
+    #[test]
+    fn parses_expansion_parts_and_nested_command_substitutions() {
+        let program =
+            parse_program(b"echo pre$x ${y:-z} $(echo $(printf hi)) $((1 + 2)) \"$x\"\n").unwrap();
+        let CommandKind::Simple(simple) = command_of(&program) else {
+            panic!("expected simple command");
+        };
+        let first_word = &simple.words[1].parts;
+        assert!(matches!(
+            first_word.first(),
+            Some(WordPart::Literal {
+                bytes,
+                quoted: false
+            }) if bytes == b"pre"
+        ));
+        assert!(first_word.iter().any(|part| matches!(
+            part,
+            WordPart::Parameter { expansion, quoted: false }
+                if expansion.parameter == Parameter::Name(b"x".to_vec())
+        )));
+
+        let default_word = &simple.words[2].parts;
+        assert!(default_word.iter().any(|part| matches!(
+            part,
+            WordPart::Parameter { expansion, quoted: false }
+                if matches!(
+                    &expansion.operator,
+                    Some(ParameterOperator::Default { colon: true, word })
+                        if word.literal_bytes() == b"z"
+                )
+        )));
+
+        let substitution_word = &simple.words[3].parts;
+        let command_substitution = substitution_word
+            .iter()
+            .find(|part| matches!(part, WordPart::CommandSubstitution { .. }))
+            .expect("command substitution part");
+        let WordPart::CommandSubstitution {
+            program,
+            quoted: false,
+        } = command_substitution
+        else {
+            panic!("unexpected command substitution variant");
+        };
+        let inner = command_of(program);
+        assert!(matches!(inner, CommandKind::Simple(_)));
+
+        let arithmetic_word = &simple.words[4].parts;
+        let arithmetic = arithmetic_word
+            .iter()
+            .find(|part| matches!(part, WordPart::Arithmetic { .. }))
+            .expect("arithmetic part");
+        let WordPart::Arithmetic {
+            parts,
+            quoted: false,
+        } = arithmetic
+        else {
+            panic!("unexpected arithmetic variant");
+        };
+        assert!(parts.iter().any(|part| matches!(
+            part,
+            WordPart::Literal { bytes, .. } if bytes.contains(&b'1')
+        )));
+
+        assert!(
+            simple.words[5]
+                .parts
+                .iter()
+                .any(|part| matches!(part, WordPart::Parameter { quoted: true, .. }))
+        );
+    }
+
+    #[test]
+    fn parses_heredoc_expansions_at_parse_time() {
+        let program = parse_program(b"cat <<EOF\nvalue=$x $(printf hi)\nEOF\n").unwrap();
+        let word = program.heredoc_word(0).expect("unquoted heredoc word");
+        assert!(word.parts.iter().any(|part| matches!(
+            part,
+            WordPart::Parameter { expansion, .. }
+                if expansion.parameter == Parameter::Name(b"x".to_vec())
+        )));
+        assert!(
+            word.parts
+                .iter()
+                .any(|part| matches!(part, WordPart::CommandSubstitution { .. }))
+        );
+
+        let quoted = parse_program(b"cat <<'EOF'\nvalue=$x\nEOF\n").unwrap();
+        assert!(quoted.heredoc_word(0).is_none());
+        assert_eq!(quoted.heredoc_body(0), b"value=$x\n");
+    }
+
+    #[test]
+    fn reports_incomplete_and_bad_expansions() {
+        for source in [
+            b"echo $(".as_slice(),
+            b"echo ${x",
+            b"echo $((1 + 2",
+            b"echo \"$(",
+            b"echo $(echo",
+        ] {
+            assert!(
+                matches!(parse(source), ParseResult::Incomplete(_)),
+                "expected incomplete for {:?}",
+                String::from_utf8_lossy(source)
+            );
+        }
+
+        for source in [b"echo ${1x}".as_slice(), b"echo ${}", b"echo ${x!}"] {
+            let error = parse_error(source);
+            assert_eq!(error.message(), "bad substitution");
+        }
+
+        let error = parse_error(b"echo $(echo ) )");
+        assert_eq!(error.message(), "unexpected `)`");
+    }
+
+    #[test]
+    fn bounds_nested_command_substitution_parsing() {
+        let mut source = b"echo ".to_vec();
+        for _ in 0..(lexer::MAX_EXPANSION_NESTING + 2) {
+            source.extend_from_slice(b"$(");
+        }
+        source.push(b'x');
+        source.extend(std::iter::repeat_n(b')', lexer::MAX_EXPANSION_NESTING + 2));
+        let error = parse_error(&source);
+        assert_eq!(error.message(), "maximum nesting depth exceeded");
+    }
+
+    fn command_of(program: &Program) -> &CommandKind {
+        let item = program.list.items.first().expect("program has a command");
+        let pipeline = &item.and_or.first;
+        &pipeline
+            .commands
+            .first()
+            .expect("pipeline has a command")
+            .kind
     }
 }

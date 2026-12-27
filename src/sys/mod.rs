@@ -10,6 +10,7 @@ pub(crate) mod fd;
 pub(crate) mod process;
 pub(crate) mod signal;
 pub(crate) mod temp;
+pub(crate) mod user;
 
 use std::io;
 use std::os::fd::OwnedFd;

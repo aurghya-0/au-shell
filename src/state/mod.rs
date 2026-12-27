@@ -23,16 +23,16 @@ pub(crate) struct BackgroundJob {
 /// Persistent shell state shared by evaluation and builtins.
 pub(crate) struct ShellState {
     variables: BTreeMap<Vec<u8>, Variable>,
+    shell_name: Vec<u8>,
+    positional: Vec<Vec<u8>>,
     pub(crate) last_status: u8,
     pub(crate) interactive: bool,
     pub(crate) background: Vec<BackgroundJob>,
-    /// `$!` for Phase 3 expansion; recorded here when a job starts.
-    #[allow(dead_code)]
     pub(crate) last_bg_pid: Option<Pid>,
 }
 
 impl ShellState {
-    pub(crate) fn new(interactive: bool) -> Self {
+    pub(crate) fn new(interactive: bool, shell_name: Vec<u8>, positional: Vec<Vec<u8>>) -> Self {
         let mut variables = BTreeMap::new();
         for (key, value) in std::env::vars_os() {
             variables.insert(
@@ -58,11 +58,21 @@ impl ShellState {
 
         Self {
             variables,
+            shell_name,
+            positional,
             last_status: 0,
             interactive,
             background: Vec::new(),
             last_bg_pid: None,
         }
+    }
+
+    pub(crate) fn shell_name(&self) -> &[u8] {
+        &self.shell_name
+    }
+
+    pub(crate) fn positional(&self) -> &[Vec<u8>] {
+        &self.positional
     }
 
     pub(crate) fn get(&self, name: &[u8]) -> Option<&[u8]> {
